@@ -2,31 +2,44 @@
 
 This folder already holds a working CLI and FastAPI kit covering all six stages, with 49 passing tests. **Extend it. Do not rebuild it or rename its modules.** I will use this for real incidents, so live mode is the product. Demo mode is for practice.
 
-## The shape: seven separate tools
+## The shape: one dashboard, with numbered tools inside
 
-Each of the six steps is its own complete tool with its own dashboard. A seventh, Response, coordinates the people:
+`sre-kit ui [--demo]` opens **one dashboard at `http://localhost:8000`, called Incident Console**. A menu on the left holds the six steps, always in this order and always numbered:
 
-| Tool | Command | Port | Question it answers |
-|---|---|---|---|
-| Detection | `sre-kit ui detection` | 8001 | Is something wrong, and how urgent is it? |
-| Triage | `sre-kit ui triage` | 8002 | What is failing, where, since when, and what changed? |
-| Mitigation | `sre-kit ui mitigation` | 8003 | How do we stop the harm safely? |
-| Learning | `sre-kit ui learning` | 8004 | What happened, and what will we change? |
-| Prevention | `sre-kit ui prevention` | 8005 | What can we catch before it ships? |
-| Verification | `sre-kit ui verification` | 8006 | Would we really catch and fix it next time? |
-| Response | `sre-kit ui response` | 8007 | Who is on it, who needs to know, and what happens next? |
+| Menu | Address | Question it answers |
+|---|---|---|
+| 1 Detection | `/detection` | Is something wrong, and how urgent is it? |
+| 2 Triage | `/triage` | What is failing, where, since when, and what changed? |
+| 3 Mitigation | `/mitigation` | How do we stop the harm safely? |
+| 4 Learning | `/learning` | What happened, and what will we change? |
+| 5 Prevention | `/prevention` | What can we catch before it ships? |
+| 6 Verification | `/verification` | Would we really catch and fix it next time? |
 
-- Each tool starts, runs and is useful **alone**. If the others are off, I can still enter or import what it needs. One tool crashing never affects another.
-- Don't merge them into one page, and don't show one tool's working area inside another.
-- Keep one repository and one Python package, with shared models, storage, security and page styles. Incidents pass between tools through the shared SQLite database, and each tool links to the next one, such as "Open in Triage".
-- Every dashboard has the same layout: a status line, a board of area tiles visible together without scrolling at 1440 by 900, a detail area below, and a coverage list. The tool's name is the browser title and main heading.
+Response (`/response`) sits below them, separate and without a number, because it coordinates people across every step.
+
+**The console**
+- Each tool stays a complete, separate tool with its own full page, tiles and code. The console joins them with one menu, one sign-in, one status line and one database. Don't squeeze several tools onto one page.
+- `/` is a short overview: six numbered cards in order, each showing its state, what needs attention and its next action, with open incidents below. Clicking a card opens that tool.
+- The menu shows a count beside each tool that needs attention. On a phone it becomes a bar I can open.
+- When I pick an incident, it stays selected as I move from 1 to 6. Its progress shows at the top, and "Next: Triage" moves it along. I can open any tool at any time.
+- If one tool fails, only its page shows an error. The menu and the other tools keep working.
+- Tools that aren't built yet appear in the menu as "Not built yet" and can't be clicked.
+- `sre-kit ui <tool>` still runs one tool alone on its own port (8001 to 8007), for testing or a small machine. Each tool must still be useful when the others are off.
+
+**Fitting this to what is already built**
+- Keep the per-tool apps, the shared page styles and the `TOOLS` list. Mount each app under its address inside one console app. Page, script and API addresses must work both under the console and standalone, so replace fixed paths such as `/static/...` with ones that respect where the app is mounted.
+- Use one session, one CSRF scheme and one access token for the whole console. Background polling runs once, not once per tool.
+- "Open in Triage" links stay inside the console when it is running.
+
+**Every tool page**
+- The same layout: a status line, a board of area tiles visible together without scrolling at 1440 by 900 with the menu open, a detail area below, and a coverage list. The tool's number and name are the main heading.
 - Clicking a tile expands it in place. Each tile has exactly one state, with text and an icon. Detection uses Firing, Warning, Healthy, Unknown or Not connected. The others use Ready, Needs attention, Done, Unknown or Not connected.
 - The coverage list shows each capability as built, connected and proven, with the date it was proven. Never mark something as covered just because its code exists.
-- `sre-kit ui all` starts all seven for convenience. Each still has its own address.
+- Keep one repository and one Python package. Incidents pass between tools through the shared SQLite database.
 
 ## How to work
 
-- If you already started on an earlier version of this document, keep finished work that still fits, and move any combined dashboard into the separate tools described here.
+- If you already started on an earlier version of this document, keep all finished work that still fits. The per-tool dashboards stay; they now also run inside one console.
 
 - Read all of `src/`, `tests/` and `README.md` first.
 - If this isn't a git repository, run `git init`, check that `.gitignore` covers `.venv` and `.sre-kit`, and commit the current state before changing anything.
@@ -90,7 +103,9 @@ Also:
 
 - Changes made after symptoms began cannot be the cause. Show them separately.
 
-## Phase 3: Shared dashboard base, then Detection
+## Phase 3: The console, then Detection
+
+Build the console, its menu and the overview, with Detection as the first working tool. Each later phase adds its tool to the menu.
 
 Serve plain HTML, CSS and JavaScript from `src/sre_kit/web/`, with a shared folder and one folder per tool. Use no CDN, build step or external fonts, and include the files in the installed package.
 
@@ -250,14 +265,71 @@ This covers what platforms like incident.io do: on-call, paging, Slack and Teams
 
 **Testing:** use fake providers only. Never send a real page, message or public update while building. `sre-kit response test-page` sends one clearly labeled test, only when I run it. In demo mode, all sending is simulated. Test missed acknowledgments, provider failure, a restart in the middle of an escalation, duplicate alerts, a clock change and an empty rotation.
 
+## Phase 11: Test the tools everywhere
+
+I want to test the kit on every platform below. Build one command for all of them: `sre-kit practice list`, `check <target>`, `up <target>`, `run <target>` and `down <target>`.
+
+| Target | Where it runs | Tools to test |
+|---|---|---|
+| `lab` | kind on my Mac | All |
+| `otel-demo` | kind on my Mac | 1, 2, 4, 6 |
+| `chaos-mesh` | kind on my Mac | 1, 2, 3, 6 |
+| `itbench` | kind on my Mac or a larger server | 2, 3 |
+| `aiopslab` | kind on my Mac or a larger server | 1, 2, 3 |
+| `killercoda` | Browser | 1, 2, 3, 5, 6 |
+| `iximiuz` | Browser | 1, 2, 3, 5, 6 |
+| `kodekloud` | Browser | Whatever `check` finds it can support |
+| `sadservers` | Browser | 2, by pasted host check |
+| `linux-vm` | A virtual machine on my Mac | 2, by host check |
+
+**For every target**
+- `check` runs first and is read-only. It reports the memory, disk, access and software available against what is needed, says plainly which tools will work there, and never starts something that won't fit.
+- Read each project's current documentation before writing its setup. Pin versions. Don't guess commands, limits or result formats, and record sources in `DECISIONS.md`.
+- `up` and `down` work only on clusters this kit created or that I confirm are disposable. Never touch any other cluster.
+- Each run saves the target, version, fault, time to detect, what Triage said, what the true cause was, and whether it recovered. Results appear in tool 6, Verification, grouped by target, with misses shown as clearly as passes.
+- **Blind mode:** pick a fault at random, hide which one, and reveal it only after Triage has answered. The kit must not read the answer from the fault system's own settings, names or labels.
+- Never tune thresholds or scoring to one target. If a rule changes because of one, rerun all the others and show what got better and worse.
+- Build in this order: `lab`, `otel-demo`, `chaos-mesh`, `killercoda`, `iximiuz`, `linux-vm`, `sadservers`, `kodekloud`, `aiopslab`, `itbench`. If one proves impractical, finish the rest and tell me why.
+
+**OpenTelemetry Demo**
+- Its documentation asks for 6 GB of free memory for the app alone, so `check` must confirm that Docker has enough. Offer a smaller profile with fewer services if the project supports it.
+- Ship a ready config that maps its services and metric names to all signal groups it can support, plus its Jaeger traces and logs through read-only adapters.
+- Drive its built-in fault flags one at a time. Run each fault twice: once with the flag change recorded as a change event, and once without. Without it, "No likely change found" with the right symptom and service is a pass.
+
+**Chaos Mesh**
+- Cover killed pods, network delay and loss, CPU and memory pressure, disk faults and DNS faults. Every experiment has a time limit and is cleaned up even if the run is interrupted.
+
+**AIOpsLab and ITBench**
+- Write a small connector for each that gives the kit's answer in the format the benchmark expects. Keep the benchmark's own scoring unchanged.
+- Report scores as they are, with the version, the number of tasks tried, and which tasks were skipped and why.
+
+**iximiuz Labs and KodeKloud**
+- Reuse the small Killercoda lab. Ask for the same disposable-cluster confirmation.
+
+**Linux VM**
+- `sre-kit host-check` runs on it over SSH, read-only, using my existing SSH setup. Include five safe practice faults with undo steps: full disk, no free inodes, failed service, port conflict, and a runaway process.
+
+**Killercoda**
+- Add `sre-kit lab up --profile killercoda`. It installs a small lab on the existing one-node 4 GB Kubernetes environment instead of creating a kind cluster: the sample service, a small Prometheus, kube-state-metrics and Alertmanager. Leave out Loki, Tempo and the LLM, which show "Not connected". Measure the memory used and keep it under 2 GB.
+- The lab normally refuses any cluster except `sre-kit-lab`. This profile is the only exception. It requires the typed phrase `disposable cluster`, a cluster with no more than two nodes, and no namespaces beyond the defaults and its own. Otherwise it stops.
+- Killercoda shows web ports through its own address, so the Host and Origin checks must accept a hostname I name with `--allow-host`. Never accept all hosts. Those addresses are not password protected, so the access token stays required.
+- Setup must finish within five minutes. Sessions are deleted after an hour, so `sre-kit export` saves the incident, postmortem and GameDay results as one file that I can import on my Mac.
+- Create `killercoda/` with three original scenarios in Killercoda's own format: a bad deploy, slow responses that still return 200, and a traffic blackhole. Each has an intro, setup script, steps, verification scripts and a finish page, and can be solved entirely on Killercoda.
+
+**SadServers**
+- Its machines are mostly single Linux servers with no Prometheus and no change history, and free ones have no internet. The full kit doesn't fit there, so don't try to install it.
+- Add `sre-kit host-check --print-script`. It prints one short, read-only shell script with no dependencies that I can paste into a terminal. It collects load, memory, disk space and inodes, top processes, failed services, listening ports, recent errors and OOM kills as compact JSON, with likely secrets removed.
+- Triage can import that JSON and show what looks abnormal and which command to run next. It must not claim to know the cause or suggest a complete solution.
+- Never store or publish SadServers solutions.
+
 ## Final checks
 
 - Test live adapters against local fake HTTP servers, including timeouts, 401s, 500s and malformed replies.
 - Prove by test that execution is impossible in demo mode, when disabled, without confirmation, with an expired or reused approval, and after the target changes. Use a fake command runner.
 - Test hostile alert text: HTML, shell characters and prompt injection.
-- Start each tool alone, with the others off, and complete its main task. Then run one demo incident through all seven. Do both in a real browser at desktop and phone width. Look at the screenshots and fix anything unclear.
+- In the console, take one demo incident from tool 1 to tool 6 without leaving `http://localhost:8000`, with Response updated along the way. Break one tool on purpose and prove that the others keep working. Then start each tool alone and complete its main task. Do both in a real browser at desktop and phone width. Look at the screenshots and fix anything unclear.
 - Confirm that all nine groups appear on the Detection dashboard and that, in demo mode, each can be made to fire and recover.
-- Confirm that a clean install and `sre-kit ui <tool> --demo` work for all seven tools with nothing else running, and that a dead Prometheus shows "Unknown".
+- Confirm that a clean install and `sre-kit ui <tool> --demo` and `sre-kit ui --demo` work with nothing else running, and that a dead Prometheus shows "Unknown".
 - Update the README: a five-minute start, connecting each system, enabling execution safely, and known limits.
 
 Finish with a short report: what works, what was tested only against fakes, for each of the seven tools, which capabilities are built, connected and proven, what I must configure, and the exact commands to start it.
