@@ -1,0 +1,34 @@
+rule_files:
+  - ../sre-kit-alerts.yaml
+evaluation_interval: 1m
+tests:
+  # Every request takes about 2 s: the latency budget burns and p99 is above 1 s.
+  - interval: 1m
+    input_series:
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",le="0.5"}', values: '0x70'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",le="1"}', values: '0x70'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",le="2.5"}', values: '0+600x70'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",le="+Inf"}', values: '0+600x70'}
+      - {series: 'http_request_duration_seconds_count{service="sample",namespace="lab"}', values: '0+600x70'}
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: SreKitLatencyBudgetFastBurn
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, severity: page}
+            exp_annotations: {"description": "100% of requests took longer than 0.5s (budget 1%).", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/latency.md", "summary": "sample is burning its latency budget at 14.4x or more"}
+      - eval_time: 65m
+        alertname: SreKitLatencyP99High
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, severity: ticket}
+            exp_annotations: {"description": "p99 over 5m is 2.485s.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/latency.md", "summary": "sample p99 latency is above 1s"}
+  # Healthy: every request is faster than 0.5 s.
+  - interval: 1m
+    input_series:
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",le="0.5"}', values: '0+600x70'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",le="1"}', values: '0+600x70'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",le="2.5"}', values: '0+600x70'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",le="+Inf"}', values: '0+600x70'}
+      - {series: 'http_request_duration_seconds_count{service="sample",namespace="lab"}', values: '0+600x70'}
+    alert_rule_test:
+      - {eval_time: 65m, alertname: SreKitLatencyBudgetFastBurn, exp_alerts: []}
+      - {eval_time: 65m, alertname: SreKitLatencyP99High, exp_alerts: []}

@@ -1,0 +1,24 @@
+# sre-kit config for the kind lab (`sre-kit lab up`). Use it with:
+#   sre-kit ui --config deploy/detection-pack/lab/sre-kit-lab.yaml
+# The ports are the 127.0.0.1 mappings in kind/cluster.yaml. There is no Argo CD in the
+# lab, so Control plane shows "Unknown: not configured" here, which is the truth.
+prometheus:
+  url: http://127.0.0.1:39090
+loki:
+  url: http://127.0.0.1:33100
+tempo:
+  url: http://127.0.0.1:33200
+llm:
+  enabled: false
+services:
+  sample:
+    namespace: sre-kit-lab
+    selector: 'service="sample"'
+    canary: true
+    probe_targets:
+      - http://sample.sre-kit-lab.svc:8080/healthz
+    log_selector: '{namespace="sre-kit-lab", app="sample"}'
+    trace_service: sample
+    deployments: [sample-stable, sample-canary]
+    queries:
+      saturation.pool: 'max(db_pool_in_use{service="sample"} / db_pool_max{service="sample"})'

@@ -149,6 +149,32 @@ Security:
 - To listen beyond localhost, set `$SRE_KIT_DASHBOARD_TOKEN` (different from the webhook
   token) and pass `--host`. You'll then log in once with that token, for every tool.
 
+## Detection pack and the kind lab
+
+`deploy/detection-pack/` holds the data that Detection checks. It has:
+
+- Kustomize components you turn on one at a time: Thanos Query scrape,
+  kube-state-metrics, node-exporter, cAdvisor, Argo CD metrics, blackbox, Alertmanager,
+  Loki with Fluent Bit, and Tempo;
+- alert rules for all nine groups, with `promtool` tests and runbooks;
+- a sample service with stable and canary versions;
+- the patches for omni-obs-platform.
+
+See [deploy/detection-pack/README.md](deploy/detection-pack/README.md) for the memory each
+component needs, and [deploy/detection-pack/omni-obs/README.md](deploy/detection-pack/omni-obs/README.md)
+for how the omni-obs changes go through Git (Argo CD's auto-sync and self-heal stay on).
+
+```bash
+sre-kit lab up            # kind cluster sre-kit-lab only; any other context is refused
+sre-kit lab break errors  # latency, traffic, saturation, canary, telemetry, logs_traces, probes
+sre-kit lab restore
+sre-kit lab prove         # break each signal, check its tile fires, restore, record the proof
+sre-kit lab down
+```
+
+The lab commands use a kubeconfig of their own under the state directory, so your own
+kubeconfig and current context are never touched.
+
 ## Tests
 
 ```bash

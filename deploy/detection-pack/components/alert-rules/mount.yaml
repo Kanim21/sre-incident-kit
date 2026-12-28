@@ -1,0 +1,21 @@
+# Mounts this component's rule file as /etc/sre-kit/rules.d/sre-kit-alerts.yaml.
+# Prometheus allows a wildcard only in the last path element, so every component puts one
+# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/rules.d/*.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  template:
+    spec:
+      containers:
+        - name: prometheus
+          volumeMounts:
+            - name: sre-kit-rules-alerts
+              mountPath: /etc/sre-kit/rules.d/sre-kit-alerts.yaml
+              subPath: sre-kit-alerts.yaml
+              readOnly: true
+      volumes:
+        - name: sre-kit-rules-alerts
+          configMap:
+            name: sre-kit-rules-alerts

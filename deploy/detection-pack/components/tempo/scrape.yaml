@@ -1,0 +1,14 @@
+scrape_configs:
+  - job_name: sre-kit-trace-collector     # span metrics
+    static_configs:
+      - targets: ['sre-kit-trace-collector:8889']
+  - job_name: sre-kit-trace-collector-self   # otelcol_* (refused, dropped, failed)
+    static_configs:
+      - targets: ['sre-kit-trace-collector:8888']
+  - job_name: tempo
+    static_configs:
+      - targets: ['tempo:3200']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: tempo_distributor_spans_received_total|tempo_ingester_live_traces|tempo_request_duration_seconds_count
+        action: keep

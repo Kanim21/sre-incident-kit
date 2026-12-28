@@ -1,0 +1,23 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: sre-kit-cadvisor
+rules:
+  - apiGroups: [""]
+    resources: ["nodes/proxy", "nodes/metrics"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: sre-kit-cadvisor
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: sre-kit-cadvisor
+subjects:
+  - kind: ServiceAccount
+    name: prometheus
+    # The overlay's namespace replaces "default" only when the prometheus ServiceAccount
+    # has no namespace of its own (as in this pack's base). If yours sets one, set it here.
+    namespace: default

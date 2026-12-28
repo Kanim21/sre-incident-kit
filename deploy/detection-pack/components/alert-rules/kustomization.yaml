@@ -1,0 +1,14 @@
+# The pack's alert rules (sre-kit-alerts.yaml), mounted into Prometheus's rules.d.
+# Unit tests: `promtool test rules tests/*.test.yaml` from this folder.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+configMapGenerator:
+  - name: sre-kit-rules-alerts
+    files:
+      - sre-kit-alerts.yaml
+patches:
+  - path: mount.yaml
+    # target, so it also matches a Prometheus whose manifest sets a namespace
+    target:
+      kind: Deployment
+      name: prometheus

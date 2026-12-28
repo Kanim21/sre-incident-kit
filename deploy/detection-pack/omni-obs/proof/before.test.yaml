@@ -1,0 +1,28 @@
+# The same Thanos series against the rules before the patches. QueryLatencyP99High stays
+# silent even with the job scraped, because handler="/api/v1/query" matches nothing.
+# (Before the patches the job was not scraped at all, so no series existed for any of the
+# three alerts; tests/test_detection_pack.py proves that half from prometheus.yml.)
+# Run: promtool test rules before.test.yaml
+rule_files:
+  - before/slo-burn-rates.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # As Thanos Query v0.34.1 exposes them (pkg/extprom/http: code, handler, method),
+      # plus the job and instance labels the new thanos-query scrape job adds.
+      - series: 'http_requests_total{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="200"}'
+        values: '0+480x70'
+      - series: 'http_requests_total{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="500"}'
+        values: '0+120x70'
+      # every instant query takes about 8 s (p99 above the 5 s threshold)
+      - series: 'http_request_duration_seconds_bucket{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="200",le="5"}'
+        values: '0x70'
+      - series: 'http_request_duration_seconds_bucket{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="200",le="10"}'
+        values: '0+600x70'
+      - series: 'http_request_duration_seconds_bucket{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="200",le="+Inf"}'
+        values: '0+600x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: QueryLatencyP99High
+        exp_alerts: []

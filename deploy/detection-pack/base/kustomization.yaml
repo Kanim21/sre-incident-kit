@@ -1,0 +1,7 @@
+# The detection pack's own Prometheus, for the kind lab. Components add scrape jobs and
+# rules by mounting files under /etc/sre-kit/scrape.d/<component>/ and
+# /etc/sre-kit/rules.d/<component>/, so each one can be turned on alone.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - prometheus.yaml

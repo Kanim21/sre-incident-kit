@@ -1,0 +1,28 @@
+# Tempo (single binary) and the sre-kit trace collector in front of it. Services send
+# OTLP to sre-kit-trace-collector:4317/4318; the collector forwards to Tempo and exposes
+# span metrics (traces_span_metrics_calls_total) and its own otelcol_* metrics.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - tempo.yaml
+  - collector.yaml
+configMapGenerator:
+  - name: tempo-config
+    files:
+      - tempo.yaml=config/tempo.yaml
+    options:
+      disableNameSuffixHash: true
+  - name: sre-kit-trace-collector-config
+    files:
+      - collector.yaml=config/collector.yaml
+    options:
+      disableNameSuffixHash: true
+  - name: sre-kit-scrape-tempo
+    files:
+      - tempo.yaml=scrape.yaml
+patches:
+  - path: mount.yaml
+    # target, so it also matches a Prometheus whose manifest sets a namespace
+    target:
+      kind: Deployment
+      name: prometheus

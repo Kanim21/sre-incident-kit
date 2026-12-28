@@ -1,0 +1,8 @@
+# Alertmanager. Prometheus finds it through the `alerting` block (Service alertmanager,
+# port name web). It sends every alert to the kit's webhook receiver (`sre-kit serve`).
+# The webhook token is read from the optional Secret sre-kit-webhook (key token), which
+# `sre-kit lab up` creates from $SRE_KIT_WEBHOOK_TOKEN; it is never stored in this pack.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - alertmanager.yaml

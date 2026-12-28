@@ -1,0 +1,17 @@
+# Sample service: stable and canary tracks behind one Service, plus a load generator.
+# Adds the `kubernetes-pods` scrape job, which scrapes any pod in Prometheus's namespace
+# annotated prometheus.io/scrape=true and labels its series with service and track.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - sample.yaml
+configMapGenerator:
+  - name: sre-kit-scrape-pods
+    files:
+      - pods.yaml=scrape.yaml
+patches:
+  - path: mount.yaml
+    # target, so it also matches a Prometheus whose manifest sets a namespace
+    target:
+      kind: Deployment
+      name: prometheus

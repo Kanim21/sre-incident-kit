@@ -7,6 +7,11 @@ Scans a directory for:
   untagged images, missing readiness probes.
 * Any YAML: ``*timeout*: 0`` values (e.g. ingress annotations, probe timeouts).
 * Terraform (``*.tf``): ``*timeout* = 0``.
+
+Files that a ``kustomization.yaml`` lists as patches (``patches[].path``,
+``patchesStrategicMerge``, ``patchesJson6902[].path``) hold partial objects, so the
+whole-workload checks skip them; the timeout and alert checks still apply. Check the
+output of ``kustomize build`` to cover what a patch adds.
 * Prometheus alert rules (plain rule files or PrometheusRule CRDs): alerts without a
   ``runbook_url`` and ``adr`` annotations pointing at files that do not exist.
 
@@ -168,8 +173,34 @@ def check_alert_rules(doc: dict[str, Any], file: str, line: int, root: Path,
     return out
 
 
-def scan_yaml(path: Path, root: Path) -> list[Finding]:
-    """Scan one YAML file (multi-document aware)."""
+_KUSTOMIZATION_NAMES = {"kustomization.yaml", "kustomization.yml", "Kustomization"}
+
+
+def kustomize_patch_files(files: list[Path]) -> set[Path]:
+    """Resolved paths of files that a kustomization in ``files`` lists as a patch."""
+    out: set[Path] = set()
+    for f in files:
+        if f.name not in _KUSTOMIZATION_NAMES:
+            continue
+        try:
+            doc = yaml.safe_load(f.read_text())
+        except (yaml.YAMLError, OSError, UnicodeDecodeError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+        refs: list[Any] = []
+        for key in ("patches", "patchesJson6902"):
+            refs += [p.get("path") for p in doc.get(key) or [] if isinstance(p, dict)]
+        refs += [p for p in doc.get("patchesStrategicMerge") or [] if isinstance(p, str)]
+        for ref in refs:
+            if isinstance(ref, str) and "\n" not in ref:
+                out.add((f.parent / ref).resolve())
+    return out
+
+
+def scan_yaml(path: Path, root: Path, *, is_patch: bool = False) -> list[Finding]:
+    """Scan one YAML file (multi-document aware). ``is_patch``: a kustomize patch,
+    which holds partial objects, so whole-workload checks are skipped."""
     rel = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
     text = path.read_text()
     try:
@@ -186,7 +217,7 @@ def scan_yaml(path: Path, root: Path) -> list[Finding]:
         if not isinstance(doc, dict):
             continue
         resource = f"{doc.get('kind', 'doc')}/{(doc.get('metadata') or {}).get('name', '?')}"
-        if doc.get("kind") in WORKLOAD_KINDS:
+        if doc.get("kind") in WORKLOAD_KINDS and not is_patch:
             out += check_workload(doc, rel, line)
         out += check_zero_timeouts(doc, rel, line, resource)
         out += check_alert_rules(doc, rel, line, root, _node_alert_lines(node, text))
@@ -246,11 +277,12 @@ def scan(target: Path, *, repo_root: Path | None = None) -> list[Finding]:
     """Scan a file or directory tree; findings sorted by file, line, severity."""
     root = (repo_root or (target if target.is_dir() else target.parent)).resolve()
     files = [target] if target.is_file() else sorted(p for p in target.rglob("*") if p.is_file())
+    patches = kustomize_patch_files([f.resolve() for f in files])
     out: list[Finding] = []
     for f in files:
         f = f.resolve()
         if f.suffix in {".yaml", ".yml"}:
-            out += scan_yaml(f, root)
+            out += scan_yaml(f, root, is_patch=f in patches)
         elif f.suffix == ".tf":
             out += scan_terraform(f, root)
     return sorted(out, key=lambda x: (x.file, x.line, -x.level, x.rule, x.resource))

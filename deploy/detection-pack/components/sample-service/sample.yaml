@@ -1,0 +1,211 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-stable
+  labels:
+    app.kubernetes.io/name: sample
+    track: stable
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sample
+      track: stable
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sample
+        track: stable
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sample
+          image: sre-kit-sample:0.1.0   # built locally and loaded into kind by `sre-kit lab up`
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SAMPLE_MODE          # normal | slow | failing | silent | oom (`sre-kit lab break`)
+              value: normal
+            - name: SAMPLE_TRACK
+              value: stable
+            - name: SAMPLE_SERVICE
+              value: sample
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT   # the tempo component's trace collector
+              value: http://sre-kit-trace-collector:4318
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 20m
+              memory: 48Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-canary
+  labels:
+    app.kubernetes.io/name: sample
+    track: canary
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sample
+      track: canary
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sample
+        track: canary
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: /metrics
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sample
+          image: sre-kit-sample:0.1.0   # built locally and loaded into kind by `sre-kit lab up`
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SAMPLE_MODE          # normal | slow | failing | silent | oom (`sre-kit lab break`)
+              value: normal
+            - name: SAMPLE_TRACK
+              value: canary
+            - name: SAMPLE_SERVICE
+              value: sample
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT   # the tempo component's trace collector
+              value: http://sre-kit-trace-collector:4318
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 2
+          resources:
+            requests:
+              cpu: 20m
+              memory: 48Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-load
+  labels:
+    app.kubernetes.io/name: sample-load
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: sample-load
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: sample-load
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: load
+          image: sre-kit-sample:0.1.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SAMPLE_ROLE
+              value: load
+            - name: SAMPLE_TARGET
+              value: http://sample:8080/api/order
+            - name: SAMPLE_LOAD_RPS
+              value: "5"
+          readinessProbe:
+            exec:
+              command: ["python", "-c", "import os; os.kill(1, 0)"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: ["python", "-c", "import os; os.kill(1, 0)"]
+            periodSeconds: 30
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 24Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sample
+  labels:
+    app.kubernetes.io/name: sample
+  annotations:
+    sre-kit.io/probe: "true"        # the blackbox component probes this Service
+    sre-kit.io/probe-path: /healthz
+spec:
+  selector:
+    app.kubernetes.io/name: sample
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

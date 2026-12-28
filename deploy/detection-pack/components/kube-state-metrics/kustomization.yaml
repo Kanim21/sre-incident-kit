@@ -1,0 +1,15 @@
+# kube-state-metrics (pod, container, node state) and its scrape job.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - kube-state-metrics.yaml
+configMapGenerator:
+  - name: sre-kit-scrape-kube-state-metrics
+    files:
+      - kube-state-metrics.yaml=scrape.yaml
+patches:
+  - path: mount.yaml
+    # target, so it also matches a Prometheus whose manifest sets a namespace
+    target:
+      kind: Deployment
+      name: prometheus

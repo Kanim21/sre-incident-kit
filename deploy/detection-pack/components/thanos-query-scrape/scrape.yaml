@@ -1,0 +1,4 @@
+scrape_configs:
+  - job_name: thanos-query
+    static_configs:
+      - targets: ['thanos-query:9090']

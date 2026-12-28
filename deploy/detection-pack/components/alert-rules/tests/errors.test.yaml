@@ -1,0 +1,42 @@
+rule_files:
+  - ../sre-kit-alerts.yaml
+evaluation_interval: 1m
+tests:
+  # 1 of every 11 requests fails (9.1%): every error alert fires.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{service="sample",namespace="lab",code="200"}'
+        values: '0+600x70'
+      - series: 'http_requests_total{service="sample",namespace="lab",code="500"}'
+        values: '0+60x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: SreKitHighErrorRatio
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, severity: page}
+            exp_annotations: {"description": "5xx ratio over 5m is 9.091%.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md", "summary": "sample answers more than 5% of requests with 5xx"}
+      - eval_time: 65m
+        alertname: SreKitErrorBudgetFastBurn
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, severity: page}
+            exp_annotations: {"description": "5xx ratio over 1h and 5m is above 14.4x the 0.1% budget (now 9.091%).", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md", "summary": "sample is burning its error budget at 14.4x or more"}
+      - eval_time: 65m
+        alertname: SreKitErrorBudgetSlowBurn
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, severity: ticket}
+            exp_annotations: {"description": "5xx ratio over 6h and 30m is above 6x the 0.1% budget (now 9.091%).", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md", "summary": "sample is burning its error budget at 6x or more"}
+  # Healthy: no 5xx series at all (the ratio is 0, not undefined), so nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'http_requests_total{service="sample",namespace="lab",code="200"}'
+        values: '0+600x70'
+    alert_rule_test:
+      - {eval_time: 65m, alertname: SreKitHighErrorRatio, exp_alerts: []}
+      - {eval_time: 65m, alertname: SreKitErrorBudgetFastBurn, exp_alerts: []}
+      - {eval_time: 65m, alertname: SreKitErrorBudgetSlowBurn, exp_alerts: []}
+    promql_expr_test:
+      - expr: sre_kit:http_errors:ratio_rate5m
+        eval_time: 65m
+        exp_samples:
+          - labels: 'sre_kit:http_errors:ratio_rate5m{service="sample",namespace="lab"}'
+            value: 0

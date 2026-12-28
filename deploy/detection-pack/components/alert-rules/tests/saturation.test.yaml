@@ -1,0 +1,88 @@
+rule_files:
+  - ../sre-kit-alerts.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # memory at 120 MiB of a 128 MiB limit; CPU at 0.95 of 1 core
+      - {series: 'container_memory_working_set_bytes{namespace="lab",pod="sample-stable-1",container="sample"}', values: '125829120x20'}
+      - {series: 'kube_pod_container_resource_limits{namespace="lab",pod="sample-stable-1",container="sample",resource="memory",unit="byte"}', values: '134217728x20'}
+      - {series: 'container_cpu_usage_seconds_total{namespace="lab",pod="sample-stable-1",container="sample"}', values: '0+57x20'}
+      - {series: 'kube_pod_container_resource_limits{namespace="lab",pod="sample-stable-1",container="sample",resource="cpu",unit="core"}', values: '1x20'}
+      # restarted once after an OOMKill, and now waiting in CrashLoopBackOff
+      - {series: 'kube_pod_container_status_restarts_total{namespace="lab",pod="sample-canary-1",container="sample"}', values: '0 0 0 1x17'}
+      - {series: 'kube_pod_container_status_last_terminated_reason{namespace="lab",pod="sample-canary-1",container="sample",reason="OOMKilled"}', values: '0 0 0 1x17'}
+      - {series: 'kube_pod_container_status_waiting_reason{namespace="lab",pod="sample-canary-1",container="sample",reason="CrashLoopBackOff"}', values: '1x20'}
+      - {series: 'kube_pod_status_ready{namespace="lab",pod="sample-canary-1",condition="false"}', values: '1x20'}
+      - {series: 'kube_pod_labels{namespace="lab",pod="sample-canary-1",label_app_kubernetes_io_name="sample"}', values: '1x20'}
+      - {series: 'db_pool_in_use{service="sample",namespace="lab"}', values: '10x20'}
+      - {series: 'db_pool_max{service="sample",namespace="lab"}', values: '10x20'}
+      - {series: 'kube_node_status_condition{node="kind-1",condition="Ready",status="true"}', values: '0x20'}
+      - {series: 'node_filesystem_avail_bytes{instance="kind-1:9100",mountpoint="/",fstype="ext4",device="/dev/vda1"}', values: '5x20'}
+      - {series: 'node_filesystem_size_bytes{instance="kind-1:9100",mountpoint="/",fstype="ext4",device="/dev/vda1"}', values: '100x20'}
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SreKitMemoryNearLimit
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, pod: sample-stable-1, container: sample, severity: ticket}
+            exp_annotations: {"description": "Working set is 93.75% of the limit; an OOMKill is likely next.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md", "summary": "sample-stable-1 uses more than 90% of its memory limit"}
+      - eval_time: 15m
+        alertname: SreKitCPUNearLimit
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, pod: sample-stable-1, container: sample, severity: ticket}
+            exp_annotations: {"description": "CPU is 95% of the limit (it is being throttled).", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md", "summary": "sample-stable-1 uses more than 90% of its CPU limit"}
+      - eval_time: 5m
+        alertname: SreKitOOMKilled
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, pod: sample-canary-1, container: sample, severity: page}
+            exp_annotations: {"description": "Container sample restarted after running out of memory in the last 15 minutes.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md", "summary": "sample-canary-1 was OOMKilled"}
+      - eval_time: 10m
+        alertname: SreKitCrashLooping
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, pod: sample-canary-1, container: sample, reason: CrashLoopBackOff, severity: page}
+            exp_annotations: {"description": "Container sample keeps exiting.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md", "summary": "sample-canary-1 is in CrashLoopBackOff"}
+      - eval_time: 15m
+        alertname: SreKitPodNotReady
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, pod: sample-canary-1, condition: "false", label_app_kubernetes_io_name: sample, severity: ticket}
+            exp_annotations: {"description": "The pod is out of its Service's endpoints.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md", "summary": "sample-canary-1 has been NotReady for 10 minutes"}
+      - eval_time: 10m
+        alertname: SreKitConnectionPoolSaturated
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, severity: ticket}
+            exp_annotations: {"description": "Pool in use is 100%; requests will start waiting for connections.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md", "summary": "sample has used more than 90% of its connection pool"}
+      - eval_time: 10m
+        alertname: SreKitNodeNotReady
+        exp_alerts:
+          - exp_labels: {service: (cluster), node: kind-1, condition: Ready, status: "true", severity: page}
+            exp_annotations: {"description": "The kubelet on kind-1 is not reporting Ready.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md", "summary": "Node kind-1 is NotReady"}
+      - eval_time: 15m
+        alertname: SreKitNodeDiskFilling
+        exp_alerts:
+          - exp_labels: {service: (cluster), instance: "kind-1:9100", mountpoint: /, fstype: ext4, device: /dev/vda1, severity: ticket}
+            exp_annotations: {"description": "Used space is 95%.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md", "summary": "/ on kind-1:9100 is more than 90% full"}
+  # Healthy: half the limits, no restarts, pods ready, pool at 30%, node ready, disk at 40%.
+  - interval: 1m
+    input_series:
+      - {series: 'container_memory_working_set_bytes{namespace="lab",pod="sample-stable-1",container="sample"}', values: '67108864x20'}
+      - {series: 'kube_pod_container_resource_limits{namespace="lab",pod="sample-stable-1",container="sample",resource="memory",unit="byte"}', values: '134217728x20'}
+      - {series: 'container_cpu_usage_seconds_total{namespace="lab",pod="sample-stable-1",container="sample"}', values: '0+30x20'}
+      - {series: 'kube_pod_container_resource_limits{namespace="lab",pod="sample-stable-1",container="sample",resource="cpu",unit="core"}', values: '1x20'}
+      - {series: 'kube_pod_container_status_restarts_total{namespace="lab",pod="sample-stable-1",container="sample"}', values: '0x20'}
+      - {series: 'kube_pod_container_status_waiting_reason{namespace="lab",pod="sample-stable-1",container="sample",reason="CrashLoopBackOff"}', values: '0x20'}
+      - {series: 'kube_pod_status_ready{namespace="lab",pod="sample-stable-1",condition="false"}', values: '0x20'}
+      - {series: 'kube_pod_labels{namespace="lab",pod="sample-stable-1",label_app_kubernetes_io_name="sample"}', values: '1x20'}
+      - {series: 'db_pool_in_use{service="sample",namespace="lab"}', values: '3x20'}
+      - {series: 'db_pool_max{service="sample",namespace="lab"}', values: '10x20'}
+      - {series: 'kube_node_status_condition{node="kind-1",condition="Ready",status="true"}', values: '1x20'}
+      - {series: 'node_filesystem_avail_bytes{instance="kind-1:9100",mountpoint="/",fstype="ext4",device="/dev/vda1"}', values: '60x20'}
+      - {series: 'node_filesystem_size_bytes{instance="kind-1:9100",mountpoint="/",fstype="ext4",device="/dev/vda1"}', values: '100x20'}
+    alert_rule_test:
+      - {eval_time: 15m, alertname: SreKitMemoryNearLimit, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitCPUNearLimit, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitOOMKilled, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitCrashLooping, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitPodNotReady, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitConnectionPoolSaturated, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitNodeNotReady, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitNodeDiskFilling, exp_alerts: []}

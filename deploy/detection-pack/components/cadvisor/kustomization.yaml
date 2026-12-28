@@ -1,0 +1,16 @@
+# Scrapes each kubelet's cAdvisor through the API server proxy (container CPU and memory).
+# Adds read access to nodes/proxy and nodes/metrics for the prometheus ServiceAccount.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - rbac.yaml
+configMapGenerator:
+  - name: sre-kit-scrape-cadvisor
+    files:
+      - cadvisor.yaml=scrape.yaml
+patches:
+  - path: mount.yaml
+    # target, so it also matches a Prometheus whose manifest sets a namespace
+    target:
+      kind: Deployment
+      name: prometheus

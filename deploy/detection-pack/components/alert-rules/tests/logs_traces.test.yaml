@@ -1,0 +1,30 @@
+rule_files:
+  - ../sre-kit-alerts.yaml
+evaluation_interval: 1m
+tests:
+  # Error lines go from 0.1/s to 2/s after an hour; 10% of spans are errors.
+  - interval: 1m
+    input_series:
+      - {series: 'log_metric_counter_error_lines{namespace="lab",app="sample",pod_name="sample-stable-1",container_name="sample"}', values: '0+6x60 360+120x20'}
+      - {series: 'traces_span_metrics_calls_total{service_name="sample",span_name="GET /api/order",status_code="STATUS_CODE_ERROR"}', values: '0+60x80'}
+      - {series: 'traces_span_metrics_calls_total{service_name="sample",span_name="GET /api/order",status_code="STATUS_CODE_UNSET"}', values: '0+540x80'}
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: SreKitErrorLogSpike
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, app: sample, severity: ticket}
+            exp_annotations: {"description": "2 error lines/s (counted by Fluent Bit).", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/logs_traces.md", "summary": "sample writes more than 3x its usual error log lines"}
+      - eval_time: 75m
+        alertname: SreKitFailedTraces
+        exp_alerts:
+          - exp_labels: {service: sample, service_name: sample, severity: ticket}
+            exp_annotations: {"description": "Error span ratio is 10% (from the trace collector's span metrics).", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/logs_traces.md", "summary": "More than 5% of sample spans end in an error"}
+  # Healthy: a steady trickle of error lines, and 0.5% error spans.
+  - interval: 1m
+    input_series:
+      - {series: 'log_metric_counter_error_lines{namespace="lab",app="sample",pod_name="sample-stable-1",container_name="sample"}', values: '0+6x80'}
+      - {series: 'traces_span_metrics_calls_total{service_name="sample",span_name="GET /api/order",status_code="STATUS_CODE_ERROR"}', values: '0+3x80'}
+      - {series: 'traces_span_metrics_calls_total{service_name="sample",span_name="GET /api/order",status_code="STATUS_CODE_UNSET"}', values: '0+597x80'}
+    alert_rule_test:
+      - {eval_time: 75m, alertname: SreKitErrorLogSpike, exp_alerts: []}
+      - {eval_time: 75m, alertname: SreKitFailedTraces, exp_alerts: []}

@@ -1,0 +1,21 @@
+# Mounts this component's scrape file as /etc/sre-kit/scrape.d/thanos-query-scrape.yaml.
+# Prometheus allows a wildcard only in the last path element, so every component puts one
+# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  template:
+    spec:
+      containers:
+        - name: prometheus
+          volumeMounts:
+            - name: sre-kit-scrape-thanos-query-scrape
+              mountPath: /etc/sre-kit/scrape.d/thanos-query-scrape.yaml
+              subPath: thanos-query-scrape.yaml
+              readOnly: true
+      volumes:
+        - name: sre-kit-scrape-thanos-query-scrape
+          configMap:
+            name: sre-kit-scrape-thanos-query-scrape

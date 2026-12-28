@@ -1,0 +1,19 @@
+# Extracted from `kustomize build kubernetes/overlays/single` of omni-obs-platform 6963468 (before the patches).
+# Regenerate with: python deploy/detection-pack/omni-obs/verify.py --repo <omni-obs checkout> --update
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: cluster-local
+rule_files:
+  - /etc/prometheus/rules/*.yaml
+scrape_configs:
+  - job_name: 'otel-collector'
+    static_configs:
+      - targets: ['otel-collector:8889']
+  - job_name: 'otel-collector-self'
+    static_configs:
+      - targets: ['otel-collector:8888']
+  - job_name: 'prometheus-self'
+    static_configs:
+      - targets: ['localhost:9090']

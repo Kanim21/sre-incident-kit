@@ -1,0 +1,40 @@
+rule_files:
+  - ../sre-kit-alerts.yaml
+evaluation_interval: 1m
+tests:
+  # Canary: 10% errors and ~2 s latency; stable: no errors and fast.
+  - interval: 1m
+    input_series:
+      - {series: 'http_requests_total{service="sample",namespace="lab",track="canary",code="200"}', values: '0+540x20'}
+      - {series: 'http_requests_total{service="sample",namespace="lab",track="canary",code="500"}', values: '0+60x20'}
+      - {series: 'http_requests_total{service="sample",namespace="lab",track="stable",code="200"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="canary",le="0.5"}', values: '0x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="canary",le="2.5"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="canary",le="+Inf"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="stable",le="0.5"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="stable",le="2.5"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="stable",le="+Inf"}', values: '0+600x20'}
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: SreKitCanaryErrors
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, track: canary, severity: page}
+            exp_annotations: {"description": "Canary 5xx ratio is 10%. Consider aborting the rollout.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/canary.md", "summary": "sample canary fails at least 3x as often as stable"}
+      - eval_time: 15m
+        alertname: SreKitCanaryLatency
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, severity: ticket}
+            exp_annotations: {"description": "Canary p95 is 2.4s.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/canary.md", "summary": "sample canary p95 is more than twice stable's"}
+  # Healthy: canary at 0.5% errors (under the 1% floor) and as fast as stable.
+  - interval: 1m
+    input_series:
+      - {series: 'http_requests_total{service="sample",namespace="lab",track="canary",code="200"}', values: '0+597x20'}
+      - {series: 'http_requests_total{service="sample",namespace="lab",track="canary",code="500"}', values: '0+3x20'}
+      - {series: 'http_requests_total{service="sample",namespace="lab",track="stable",code="200"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="canary",le="0.5"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="canary",le="+Inf"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="stable",le="0.5"}', values: '0+600x20'}
+      - {series: 'http_request_duration_seconds_bucket{service="sample",namespace="lab",track="stable",le="+Inf"}', values: '0+600x20'}
+    alert_rule_test:
+      - {eval_time: 15m, alertname: SreKitCanaryErrors, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitCanaryLatency, exp_alerts: []}

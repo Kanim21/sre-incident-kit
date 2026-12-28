@@ -26,3 +26,11 @@ def incidents_dir(state: Path) -> Path:
     path = state / "incidents"
     path.mkdir(parents=True, exist_ok=True)
     return path
+
+
+def pack_dir() -> Path:
+    """Return the detection pack (packaged copy first, then ``deploy/detection-pack``)."""
+    packaged = Path(__file__).parent / "detection_pack"
+    if packaged.is_dir():
+        return packaged
+    return Path(__file__).resolve().parents[2] / "deploy" / "detection-pack"

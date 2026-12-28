@@ -1,0 +1,96 @@
+From 2df03d3af2bb0a8fe945afceb989322cf8e642df Mon Sep 17 00:00:00 2001
+From: sre-incident-kit <noreply@localhost>
+Date: Mon, 28 Dec 2026 05:18:06 -0500
+Subject: [PATCH 3/3] feat: send traces to Tempo through the sre-kit trace
+ collector
+
+The collector's traces pipeline exported only to `debug`, so no trace
+was kept. overlays/single now adds an `otlp/sre-kit` exporter
+(sre-kit-trace-collector:4317) to the traces pipeline and turns on the
+sre-kit tempo component, which runs that collector (span metrics for
+the failed-traces alert) and Tempo 2.5.0. `debug` stays in place.
+
+Memory: Tempo 384Mi limit, trace collector 192Mi limit.
+---
+ kubernetes/overlays/single/kustomization.yaml | 61 ++++++++++++++++++-
+ 1 file changed, 60 insertions(+), 1 deletion(-)
+
+diff --git a/kubernetes/overlays/single/kustomization.yaml b/kubernetes/overlays/single/kustomization.yaml
+index cb7edca..a27a973 100644
+--- a/kubernetes/overlays/single/kustomization.yaml
++++ b/kubernetes/overlays/single/kustomization.yaml
+@@ -18,7 +18,7 @@ components:
+   # - ../../components/sre-kit/blackbox
+   # - ../../components/sre-kit/alertmanager
+   # - ../../components/sre-kit/loki
+-  # - ../../components/sre-kit/tempo
++  - ../../components/sre-kit/tempo
+ 
+ labels:
+   - includeSelectors: false
+@@ -72,3 +72,62 @@ patches:
+             - job_name: 'thanos-query'
+               static_configs:
+                 - targets: ['thanos-query:9090']
++  # Send traces to Tempo through the sre-kit trace collector, not only to `debug`.
++  - target:
++      kind: ConfigMap
++      name: otel-collector-config
++    patch: |-
++      - op: replace
++        path: /data/config.yaml
++        value: |
++          receivers:
++            otlp:
++              protocols:
++                grpc:
++                  endpoint: 0.0.0.0:4317
++                http:
++                  endpoint: 0.0.0.0:4318
++
++          processors:
++            batch:
++              timeout: 10s
++              send_batch_size: 1024
++            memory_limiter:
++              check_interval: 1s
++              limit_percentage: 75
++              spike_limit_percentage: 25
++
++          exporters:
++            # Expose collected metrics on /metrics for Prometheus to scrape.
++            prometheus:
++              endpoint: "0.0.0.0:8889"
++              send_timestamps: true
++            # `debug` replaced the deprecated `logging` exporter in v0.86.
++            debug:
++              verbosity: basic
++            # Traces to the sre-kit trace collector, which computes span metrics and
++            # forwards them to Tempo (components/sre-kit/tempo).
++            otlp/sre-kit:
++              endpoint: sre-kit-trace-collector:4317
++              tls:
++                insecure: true
++
++          extensions:
++            health_check:
++              endpoint: 0.0.0.0:13133
++
++          service:
++            extensions: [health_check]
++            telemetry:
++              metrics:
++                level: detailed
++                address: 0.0.0.0:8888
++            pipelines:
++              metrics:
++                receivers: [otlp]
++                processors: [memory_limiter, batch]
++                exporters: [prometheus, debug]
++              traces:
++                receivers: [otlp]
++                processors: [memory_limiter, batch]
++                exporters: [otlp/sre-kit, debug]
+-- 
+2.50.1 (Apple Git-155)
+

@@ -1,0 +1,25 @@
+scrape_configs:
+  - job_name: blackbox
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    kubernetes_sd_configs:
+      - role: service
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_service_annotation_sre_kit_io_probe]
+        regex: "true"
+        action: keep
+      - source_labels: [__meta_kubernetes_service_annotation_sre_kit_io_probe_path]
+        regex: ""
+        replacement: /
+        target_label: __meta_kubernetes_service_annotation_sre_kit_io_probe_path
+      - source_labels: [__address__, __meta_kubernetes_service_annotation_sre_kit_io_probe_path]
+        regex: '([^:]+)\.svc(?::(\d+))?;(.*)'
+        replacement: http://$1.svc:$2$3
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - source_labels: [__meta_kubernetes_service_name]
+        target_label: service
+      - target_label: __address__
+        replacement: blackbox-exporter:9115

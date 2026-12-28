@@ -1,0 +1,21 @@
+# Mounts this component's scrape file as /etc/sre-kit/scrape.d/loki.yaml.
+# Prometheus allows a wildcard only in the last path element, so every component puts one
+# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+spec:
+  template:
+    spec:
+      containers:
+        - name: prometheus
+          volumeMounts:
+            - name: sre-kit-scrape-loki
+              mountPath: /etc/sre-kit/scrape.d/loki.yaml
+              subPath: loki.yaml
+              readOnly: true
+      volumes:
+        - name: sre-kit-scrape-loki
+          configMap:
+            name: sre-kit-scrape-loki

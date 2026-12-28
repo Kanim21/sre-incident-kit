@@ -1,0 +1,2480 @@
+From b0f968d1127cbd2d9befce05488b8aa4dc6337ab Mon Sep 17 00:00:00 2001
+From: sre-incident-kit <noreply@localhost>
+Date: Mon, 28 Dec 2026 05:20:51 -0500
+Subject: [PATCH 2/3] feat: add sre-kit detection components, hooks and
+ runbooks
+
+- prometheus.yml (overlays/single): load rule files from
+  /etc/sre-kit/rules.d/*.yaml and scrape files from
+  /etc/sre-kit/scrape.d/*.yaml, and send alerts to the sre-kit
+  Alertmanager when that component is on. Empty globs are valid, so
+  nothing changes until a component is enabled.
+- kubernetes/components/sre-kit/: Kustomize components vendored from
+  sre-incident-kit's detection pack (kube-state-metrics, node-exporter,
+  cAdvisor scrape, Argo CD metrics scrape, blackbox exporter,
+  Alertmanager, Loki with Fluent Bit, Tempo, alert rules). Each mounts
+  one file into Prometheus and can be turned on alone.
+- Enables alert-rules only: 30 alerts in 9 groups, each with service,
+  severity and runbook_url labels/annotations.
+- governance/runbooks/sre-kit/: the runbooks those URLs point to.
+
+Argo CD applies this after merge (auto-sync and self-heal stay on).
+---
+ governance/runbooks/sre-kit/canary.md         |  20 +
+ governance/runbooks/sre-kit/control_plane.md  |  24 +
+ governance/runbooks/sre-kit/errors.md         |  28 ++
+ governance/runbooks/sre-kit/latency.md        |  22 +
+ governance/runbooks/sre-kit/logs_traces.md    |  20 +
+ governance/runbooks/sre-kit/probes.md         |  23 +
+ governance/runbooks/sre-kit/saturation.md     |  25 ++
+ governance/runbooks/sre-kit/telemetry.md      |  23 +
+ governance/runbooks/sre-kit/traffic.md        |  22 +
+ kubernetes/components/sre-kit/README.md       |  27 ++
+ .../sre-kit/alert-rules/kustomization.yaml    |  14 +
+ .../components/sre-kit/alert-rules/mount.yaml |  21 +
+ .../sre-kit/alert-rules/sre-kit-alerts.yaml   | 413 ++++++++++++++++++
+ .../sre-kit/alertmanager/alertmanager.yaml    | 110 +++++
+ .../sre-kit/alertmanager/kustomization.yaml   |   8 +
+ .../sre-kit/argocd-metrics/kustomization.yaml |  13 +
+ .../sre-kit/argocd-metrics/mount.yaml         |  21 +
+ .../sre-kit/argocd-metrics/scrape.yaml        |  10 +
+ .../sre-kit/blackbox/blackbox-exporter.yaml   |  86 ++++
+ .../sre-kit/blackbox/kustomization.yaml       |  17 +
+ .../components/sre-kit/blackbox/mount.yaml    |  21 +
+ .../components/sre-kit/blackbox/scrape.yaml   |  25 ++
+ .../sre-kit/cadvisor/kustomization.yaml       |  16 +
+ .../components/sre-kit/cadvisor/mount.yaml    |  21 +
+ .../components/sre-kit/cadvisor/rbac.yaml     |  23 +
+ .../components/sre-kit/cadvisor/scrape.yaml   |  23 +
+ .../kube-state-metrics.yaml                   | 104 +++++
+ .../kube-state-metrics/kustomization.yaml     |  15 +
+ .../sre-kit/kube-state-metrics/mount.yaml     |  21 +
+ .../sre-kit/kube-state-metrics/scrape.yaml    |   5 +
+ .../sre-kit/loki/config/fluent-bit.conf       |  57 +++
+ .../components/sre-kit/loki/config/loki.yaml  |  42 ++
+ .../components/sre-kit/loki/fluent-bit.yaml   |  98 +++++
+ .../sre-kit/loki/kustomization.yaml           |  28 ++
+ kubernetes/components/sre-kit/loki/loki.yaml  |  83 ++++
+ kubernetes/components/sre-kit/loki/mount.yaml |  21 +
+ .../components/sre-kit/loki/scrape.yaml       |  21 +
+ .../sre-kit/node-exporter/kustomization.yaml  |  15 +
+ .../sre-kit/node-exporter/mount.yaml          |  21 +
+ .../sre-kit/node-exporter/node-exporter.yaml  |  90 ++++
+ .../sre-kit/node-exporter/scrape.yaml         |  12 +
+ .../components/sre-kit/tempo/collector.yaml   |  89 ++++
+ .../sre-kit/tempo/config/collector.yaml       |  47 ++
+ .../sre-kit/tempo/config/tempo.yaml           |  28 ++
+ .../sre-kit/tempo/kustomization.yaml          |  28 ++
+ .../components/sre-kit/tempo/mount.yaml       |  21 +
+ .../components/sre-kit/tempo/scrape.yaml      |  14 +
+ .../components/sre-kit/tempo/tempo.yaml       |  88 ++++
+ kubernetes/overlays/single/kustomization.yaml |  26 ++
+ 49 files changed, 2050 insertions(+)
+ create mode 100644 governance/runbooks/sre-kit/canary.md
+ create mode 100644 governance/runbooks/sre-kit/control_plane.md
+ create mode 100644 governance/runbooks/sre-kit/errors.md
+ create mode 100644 governance/runbooks/sre-kit/latency.md
+ create mode 100644 governance/runbooks/sre-kit/logs_traces.md
+ create mode 100644 governance/runbooks/sre-kit/probes.md
+ create mode 100644 governance/runbooks/sre-kit/saturation.md
+ create mode 100644 governance/runbooks/sre-kit/telemetry.md
+ create mode 100644 governance/runbooks/sre-kit/traffic.md
+ create mode 100644 kubernetes/components/sre-kit/README.md
+ create mode 100644 kubernetes/components/sre-kit/alert-rules/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/alert-rules/mount.yaml
+ create mode 100644 kubernetes/components/sre-kit/alert-rules/sre-kit-alerts.yaml
+ create mode 100644 kubernetes/components/sre-kit/alertmanager/alertmanager.yaml
+ create mode 100644 kubernetes/components/sre-kit/alertmanager/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/argocd-metrics/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/argocd-metrics/mount.yaml
+ create mode 100644 kubernetes/components/sre-kit/argocd-metrics/scrape.yaml
+ create mode 100644 kubernetes/components/sre-kit/blackbox/blackbox-exporter.yaml
+ create mode 100644 kubernetes/components/sre-kit/blackbox/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/blackbox/mount.yaml
+ create mode 100644 kubernetes/components/sre-kit/blackbox/scrape.yaml
+ create mode 100644 kubernetes/components/sre-kit/cadvisor/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/cadvisor/mount.yaml
+ create mode 100644 kubernetes/components/sre-kit/cadvisor/rbac.yaml
+ create mode 100644 kubernetes/components/sre-kit/cadvisor/scrape.yaml
+ create mode 100644 kubernetes/components/sre-kit/kube-state-metrics/kube-state-metrics.yaml
+ create mode 100644 kubernetes/components/sre-kit/kube-state-metrics/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/kube-state-metrics/mount.yaml
+ create mode 100644 kubernetes/components/sre-kit/kube-state-metrics/scrape.yaml
+ create mode 100644 kubernetes/components/sre-kit/loki/config/fluent-bit.conf
+ create mode 100644 kubernetes/components/sre-kit/loki/config/loki.yaml
+ create mode 100644 kubernetes/components/sre-kit/loki/fluent-bit.yaml
+ create mode 100644 kubernetes/components/sre-kit/loki/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/loki/loki.yaml
+ create mode 100644 kubernetes/components/sre-kit/loki/mount.yaml
+ create mode 100644 kubernetes/components/sre-kit/loki/scrape.yaml
+ create mode 100644 kubernetes/components/sre-kit/node-exporter/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/node-exporter/mount.yaml
+ create mode 100644 kubernetes/components/sre-kit/node-exporter/node-exporter.yaml
+ create mode 100644 kubernetes/components/sre-kit/node-exporter/scrape.yaml
+ create mode 100644 kubernetes/components/sre-kit/tempo/collector.yaml
+ create mode 100644 kubernetes/components/sre-kit/tempo/config/collector.yaml
+ create mode 100644 kubernetes/components/sre-kit/tempo/config/tempo.yaml
+ create mode 100644 kubernetes/components/sre-kit/tempo/kustomization.yaml
+ create mode 100644 kubernetes/components/sre-kit/tempo/mount.yaml
+ create mode 100644 kubernetes/components/sre-kit/tempo/scrape.yaml
+ create mode 100644 kubernetes/components/sre-kit/tempo/tempo.yaml
+
+diff --git a/governance/runbooks/sre-kit/canary.md b/governance/runbooks/sre-kit/canary.md
+new file mode 100644
+index 0000000..40916c3
+--- /dev/null
++++ b/governance/runbooks/sre-kit/canary.md
+@@ -0,0 +1,20 @@
++# Runbook: canary (canary worse than stable)
++
++Alerts: `SreKitCanaryErrors` (page) when the canary's 5xx ratio is above 1% and at least
++3x stable's; `SreKitCanaryLatency` (ticket) when canary p95 is more than twice stable's.
++
++## Confirm
++1. Tool 1 Detection, Canary tile: canary and stable side by side.
++2. Make sure stable is healthy; if both fail, this is not a canary problem ([errors](errors.md)).
++3. Check that the canary has enough traffic for the ratio to mean something.
++
++## Likely causes
++- A code or config change in the new version (tool 1 Changes shows what the canary runs).
++- The canary got a config or Secret that stable doesn't have, or is missing one.
++- The new version needs a dependency or schema change that hasn't shipped yet.
++
++## Mitigate
++- Abort the rollout. With Argo Rollouts: `kubectl argo rollouts abort <rollout> -n <ns>`
++  (tool 3 shows it as a command to copy, and runs it only after a fresh confirmation when
++  execution is enabled). Without Rollouts, revert the canary's image tag in Git.
++- Keep the failing version's logs and a trace for the review before the pods go away.
+diff --git a/governance/runbooks/sre-kit/control_plane.md b/governance/runbooks/sre-kit/control_plane.md
+new file mode 100644
+index 0000000..c7db0fd
+--- /dev/null
++++ b/governance/runbooks/sre-kit/control_plane.md
+@@ -0,0 +1,24 @@
++# Runbook: control plane (Argo CD apps degraded, out of sync, failed syncs)
++
++Alerts: `SreKitArgoAppDegraded` (page), `SreKitArgoAppOutOfSync` (ticket, after 30
++minutes), `SreKitArgoSyncFailed` (page).
++
++Argo CD here runs with auto-sync and self-heal on. Keep them on: turning them off to make a
++manual fix stick hides the drift and the next sync undoes your fix anyway.
++
++## Confirm
++1. `argocd app get <app>` or the Argo CD UI: the resources that are Degraded or OutOfSync
++   and the last sync's message.
++2. Tool 2 Triage lists the sync history and the commits in it.
++
++## Likely causes
++- A commit with an invalid manifest (sync fails), or a resource that never becomes healthy
++  (bad image tag, failing probe).
++- A field that a controller or webhook mutates, so the app never looks in sync (add it to
++  `ignoreDifferences` in Git after review).
++- Someone changed the live object by hand; self-heal reverts it and the change keeps coming back.
++
++## Mitigate
++- Revert the commit in Git (tool 3 can open a draft pull request after you confirm the
++  repository, branch and diff; it never merges or pushes to the default branch).
++- Fix the source in Git; Argo CD syncs it.
+diff --git a/governance/runbooks/sre-kit/errors.md b/governance/runbooks/sre-kit/errors.md
+new file mode 100644
+index 0000000..1733a62
+--- /dev/null
++++ b/governance/runbooks/sre-kit/errors.md
+@@ -0,0 +1,28 @@
++# Runbook: errors (5xx ratio and error-budget burn)
++
++Alerts: `SreKitErrorBudgetFastBurn` (page), `SreKitErrorBudgetSlowBurn` (ticket),
++`SreKitHighErrorRatio` (page). The rules assume a 99.9% availability SLO (0.1% budget).
++A fast burn at 14.4x spends 2% of a 30-day budget in one hour.
++
++## Confirm
++1. Open the Incident Console, tool 1 Detection, and select the service. The Errors tile shows
++   the 5m ratio and its 30-minute trend.
++2. Check whether the errors come from one handler or one pod:
++   `sum by (handler, code) (rate(http_requests_total{service="<svc>", code=~"5.."}[5m]))`
++   `sum by (pod) (rate(http_requests_total{service="<svc>", code=~"5.."}[5m]))`
++3. If only canary pods fail, follow [canary](canary.md) instead.
++
++## Likely causes
++- A deploy or config change in the last hour. Tool 2 Triage lists recent Argo CD syncs and commits.
++- A dependency is down or timing out. Look for timeouts in the logs (`{app="<svc>"} |~ "(?i)timeout"`).
++- Saturation: check the [saturation](saturation.md) alerts for the same service.
++
++## Mitigate
++- Bad deploy: revert the commit in Git. Argo CD auto-sync and self-heal stay on and roll it back.
++  Do not disable auto-sync and do not `kubectl edit` the live objects; self-heal undoes it.
++- Dependency outage: fail over or shed load as your service's own runbook describes.
++- Tool 3 Mitigation shows the candidate actions with their evidence; execution needs a fresh confirmation.
++
++## Close
++The alert clears when the 5m ratio drops. Keep the incident open until the slow-burn alert
++has also cleared, then write the review in tool 4 Learning.
+diff --git a/governance/runbooks/sre-kit/latency.md b/governance/runbooks/sre-kit/latency.md
+new file mode 100644
+index 0000000..504de5a
+--- /dev/null
++++ b/governance/runbooks/sre-kit/latency.md
+@@ -0,0 +1,22 @@
++# Runbook: latency (p99 and latency-budget burn)
++
++Alerts: `SreKitLatencyBudgetFastBurn` (page) when more than 14.4x the 1% budget of requests
++take longer than 0.5 s; `SreKitLatencyP99High` (ticket) when p99 stays above 1 s.
++
++## Confirm
++1. Tool 1 Detection, Latency tile, for the service.
++2. Where is the time going?
++   `histogram_quantile(0.99, sum by (le, handler) (rate(http_request_duration_seconds_bucket{service="<svc>"}[5m])))`
++3. Compare pods: one slow pod points to a node or a noisy neighbour; all pods point to a dependency.
++4. Open a slow trace from tool 2 Triage (Tempo) and find the longest span.
++
++## Likely causes
++- A slow dependency (database, external API). Check `db_pool_in_use / db_pool_max`; a full
++  pool makes requests queue (see [saturation](saturation.md)).
++- CPU throttling: compare CPU usage to the limit.
++- A recent change that added work to the request path.
++
++## Mitigate
++- Scale out if CPU-bound and the dependency can take more load.
++- Revert a recent change through Git (Argo CD syncs it back).
++- Raise a timeout only as a deliberate, reviewed change, never to 0 (`sre-kit check` flags that).
+diff --git a/governance/runbooks/sre-kit/logs_traces.md b/governance/runbooks/sre-kit/logs_traces.md
+new file mode 100644
+index 0000000..e0a09ce
+--- /dev/null
++++ b/governance/runbooks/sre-kit/logs_traces.md
+@@ -0,0 +1,20 @@
++# Runbook: logs and traces (error log spike, failed traces)
++
++Alerts: `SreKitErrorLogSpike` (ticket) when error log lines run at more than 3x the
++previous hour (counted by Fluent Bit); `SreKitFailedTraces` (ticket) when more than 5% of
++spans end in an error (span metrics from the trace collector).
++
++## Confirm
++1. Loki: `{namespace="<ns>", app="<svc>"} |~ "(?i)(error|exception|fatal|panic)"`.
++   Group by message to find the new one.
++2. Tempo: search `{ resource.service.name = "<svc>" && status = error }` and open a trace.
++3. Compare with the [errors](errors.md) tile: errors that do not show as 5xx are often
++   retried or swallowed, which is worth knowing before users notice.
++
++## Likely causes
++- A new error path in a release, or a dependency returning errors that are retried.
++- A log-level change that turned on noisy error logging (a spike with no user impact).
++
++## Mitigate
++- User-facing: treat as [errors](errors.md).
++- Noise only: fix the log level in Git; do not silence the alert without a review.
+diff --git a/governance/runbooks/sre-kit/probes.md b/governance/runbooks/sre-kit/probes.md
+new file mode 100644
+index 0000000..3ab939c
+--- /dev/null
++++ b/governance/runbooks/sre-kit/probes.md
+@@ -0,0 +1,23 @@
++# Runbook: probes (blackbox failures, slow probes, TLS expiry)
++
++Alerts: `SreKitProbeFailing` (page) when less than 80% of probes succeed over 5m,
++`SreKitProbeSlow` (ticket), `SreKitTLSCertExpiresSoon` (ticket, under 14 days),
++`SreKitTLSCertExpiresVerySoon` (page, under 3 days).
++
++## Confirm
++1. Blackbox exporter debug output for the target:
++   `http://blackbox-exporter:9115/probe?target=<url>&module=http_2xx&debug=true`
++   (port-forward first; it shows DNS, connect, TLS and HTTP phases).
++2. Probe from a second place (another pod, or outside the cluster) before believing a
++   single probe.
++3. TLS: `probe_ssl_earliest_cert_expiry - time()` gives the seconds left.
++
++## Likely causes
++- The service is down or has no Ready endpoints.
++- DNS or ingress changes.
++- An expired or expiring certificate whose automatic renewal failed (cert-manager events).
++
++## Mitigate
++- Down: follow [errors](errors.md) and [saturation](saturation.md).
++- TLS: fix the renewal (issuer, DNS challenge, rate limits) and let it renew; a manual
++  certificate is a last resort and must be recorded.
+diff --git a/governance/runbooks/sre-kit/saturation.md b/governance/runbooks/sre-kit/saturation.md
+new file mode 100644
+index 0000000..f494daa
+--- /dev/null
++++ b/governance/runbooks/sre-kit/saturation.md
+@@ -0,0 +1,25 @@
++# Runbook: saturation (CPU, memory, OOM, crash loops, pools, nodes, disk)
++
++Alerts: `SreKitMemoryNearLimit`, `SreKitCPUNearLimit`, `SreKitOOMKilled` (page),
++`SreKitCrashLooping` (page), `SreKitPodNotReady`, `SreKitConnectionPoolSaturated`,
++`SreKitNodeNotReady` (page, service `(cluster)`), `SreKitNodeDiskFilling` (service `(cluster)`).
++
++## Confirm
++1. Tool 1 Detection, Saturation tile: it shows which check fired and the traffic next to it.
++   Rising memory with flat traffic suggests a leak; rising with traffic suggests load.
++2. Read-only checks:
++   `kubectl -n <ns> get pods -l app.kubernetes.io/name=<svc>`
++   `kubectl -n <ns> describe pod <pod>` (Last State: OOMKilled, restart count, events)
++3. Pool: `db_pool_in_use{service="<svc>"} / db_pool_max{service="<svc>"}`.
++
++## Likely causes
++- A memory leak or an unbounded cache (OOMKilled, memory climbing until the limit).
++- A traffic increase beyond what the replicas can take.
++- Connection leaks or a slow database holding connections.
++- A node under pressure (disk, memory) evicting pods.
++
++## Mitigate
++- Load: scale out within the service's limits (tool 3 Mitigation proposes it with a confirmation).
++- Leak: roll back the release that introduced it through Git; restarting only buys time.
++- Limits: change requests and limits in Git, never on the live object (self-heal reverts it).
++- Disk: find what fills it before deleting anything; logs and emptyDirs are common.
+diff --git a/governance/runbooks/sre-kit/telemetry.md b/governance/runbooks/sre-kit/telemetry.md
+new file mode 100644
+index 0000000..cf33475
+--- /dev/null
++++ b/governance/runbooks/sre-kit/telemetry.md
+@@ -0,0 +1,23 @@
++# Runbook: telemetry (scrapes down, exporters down, collector losing data)
++
++Alerts: `SreKitServiceScrapeDown` (page), `SreKitExporterDown` (ticket),
++`SreKitCollectorLosingData` (ticket).
++
++Losing telemetry means every other check for that service turns "Unknown". Treat it as an
++outage of your eyes, not as quiet.
++
++## Confirm
++1. Prometheus, Status > Targets: the scrape error for the target (timeout, 503, connection refused).
++2. Is the service itself up? Check its probe ([probes](probes.md)) and pods.
++3. Collector: `rate(otelcol_exporter_send_failed_spans[5m])`,
++   `rate(otelcol_processor_refused_spans[5m])`, and the collector's own logs.
++
++## Likely causes
++- The metrics endpoint broke or moved in a release (path, port, annotation).
++- A NetworkPolicy or RBAC change blocking the scrape.
++- The collector's memory_limiter refusing data under load, or its backend (Tempo) down.
++
++## Mitigate
++- Restore the endpoint or the scrape configuration through Git.
++- For collector pressure, raise its memory in Git or reduce what is sent; do not drop the
++  memory_limiter.
+diff --git a/governance/runbooks/sre-kit/traffic.md b/governance/runbooks/sre-kit/traffic.md
+new file mode 100644
+index 0000000..aae7cd6
+--- /dev/null
++++ b/governance/runbooks/sre-kit/traffic.md
+@@ -0,0 +1,22 @@
++# Runbook: traffic (drop or missing request series)
++
++Alerts: `SreKitTrafficDrop` (ticket) when the 5m request rate falls below 20% of the
++previous hour; `SreKitRequestSeriesGone` (ticket) when a scraped service reports no
++request series at all.
++
++## Confirm
++1. Is the service still scraped? `up{service="<svc>"}`. If it is 0, follow [telemetry](telemetry.md).
++2. Did callers stop calling (upstream) or did the service stop answering (this service)?
++   Check the callers' error and traffic tiles, and the probe tile ([probes](probes.md)).
++3. A drop at a known quiet hour is expected; the rule compares with the previous hour only.
++
++## Likely causes
++- An ingress, DNS or load-balancer change sending traffic elsewhere.
++- Pods not Ready, so endpoints are empty (`kube_endpoint_address_available`).
++- The load source stopped (a batch job, a client release).
++- The metric was renamed or relabeled in a release (series gone, traffic fine).
++
++## Mitigate
++- Restore routing through Git (Argo CD syncs).
++- For a renamed metric, fix the instrumentation or the scrape relabeling; meanwhile the
++  Detection tile shows "Unknown" for this service, which is correct.
+diff --git a/kubernetes/components/sre-kit/README.md b/kubernetes/components/sre-kit/README.md
+new file mode 100644
+index 0000000..0875db8
+--- /dev/null
++++ b/kubernetes/components/sre-kit/README.md
+@@ -0,0 +1,27 @@
++# sre-kit detection components
++
++Vendored from sre-incident-kit (`deploy/detection-pack/components/`). Each folder is a
++Kustomize component; turn one on by uncommenting its line under `components:` in
++`kubernetes/overlays/single/kustomization.yaml`, commit, and open a pull request. Argo CD
++(auto-sync and self-heal on) applies it after the merge. Do not apply them by hand.
++
++| component | adds | memory limit |
++|---|---|---|
++| alert-rules | sre-kit alert rules (9 groups), runbooks in `governance/runbooks/sre-kit/` | rules only |
++| kube-state-metrics | kube-state-metrics v2.12.0 and its scrape job | 128Mi |
++| node-exporter | node-exporter v1.8.1 DaemonSet and its scrape job | 64Mi per node |
++| cadvisor | cAdvisor scrape through the API server, plus nodes/proxy RBAC | scrape only |
++| argocd-metrics | scrape jobs for argocd-metrics, argocd-server-metrics and argocd-repo-server | scrape only |
++| blackbox | blackbox exporter v0.25.0; probes Services annotated `sre-kit.io/probe: "true"` | 64Mi |
++| alertmanager | Alertmanager v0.27.0, sending to the sre-kit webhook | 96Mi |
++| loki | Loki 3.1.1 and a Fluent Bit 3.1.9 DaemonSet | 384Mi + 96Mi per node |
++| tempo | Tempo 2.5.0 and a trace collector (span metrics) | 384Mi + 192Mi |
++
++The thanos-query scrape job is not a component here: it lives directly in the overlay's
++`prometheus.yml`, where the other jobs are. Prometheus rejects two jobs with one name, so
++do not add the kit's `thanos-query-scrape` component as well.
++
++The alertmanager component reads its webhook token from the optional Secret
++`sre-kit-webhook` (key `token`). Create it from the environment, never in Git:
++
++    kubectl -n omni-obs create secret generic sre-kit-webhook --from-literal=token="$SRE_KIT_WEBHOOK_TOKEN"
+diff --git a/kubernetes/components/sre-kit/alert-rules/kustomization.yaml b/kubernetes/components/sre-kit/alert-rules/kustomization.yaml
+new file mode 100644
+index 0000000..16eddbb
+--- /dev/null
++++ b/kubernetes/components/sre-kit/alert-rules/kustomization.yaml
+@@ -0,0 +1,14 @@
++# The pack's alert rules (sre-kit-alerts.yaml), mounted into Prometheus's rules.d.
++# Unit tests: `promtool test rules tests/*.test.yaml` from this folder.
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++configMapGenerator:
++  - name: sre-kit-rules-alerts
++    files:
++      - sre-kit-alerts.yaml
++patches:
++  - path: mount.yaml
++    # target, so it also matches a Prometheus whose manifest sets a namespace
++    target:
++      kind: Deployment
++      name: prometheus
+diff --git a/kubernetes/components/sre-kit/alert-rules/mount.yaml b/kubernetes/components/sre-kit/alert-rules/mount.yaml
+new file mode 100644
+index 0000000..30cab6a
+--- /dev/null
++++ b/kubernetes/components/sre-kit/alert-rules/mount.yaml
+@@ -0,0 +1,21 @@
++# Mounts this component's rule file as /etc/sre-kit/rules.d/sre-kit-alerts.yaml.
++# Prometheus allows a wildcard only in the last path element, so every component puts one
++# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/rules.d/*.yaml.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++spec:
++  template:
++    spec:
++      containers:
++        - name: prometheus
++          volumeMounts:
++            - name: sre-kit-rules-alerts
++              mountPath: /etc/sre-kit/rules.d/sre-kit-alerts.yaml
++              subPath: sre-kit-alerts.yaml
++              readOnly: true
++      volumes:
++        - name: sre-kit-rules-alerts
++          configMap:
++            name: sre-kit-rules-alerts
+diff --git a/kubernetes/components/sre-kit/alert-rules/sre-kit-alerts.yaml b/kubernetes/components/sre-kit/alert-rules/sre-kit-alerts.yaml
+new file mode 100644
+index 0000000..2c149e0
+--- /dev/null
++++ b/kubernetes/components/sre-kit/alert-rules/sre-kit-alerts.yaml
+@@ -0,0 +1,413 @@
++# sre-kit detection pack alert rules: one group per signal group of the kit's Detection tool
++# (errors, latency, traffic, saturation, canary, telemetry, logs_traces, probes,
++# control_plane). Every alert has the labels `service` and `severity` (page or ticket) and
++# a `runbook_url` annotation. Unit tests: tests/*.test.yaml (`promtool test rules`).
++#
++# Service series carry `service` (and `namespace`, `track`) from the kubernetes-pods scrape
++# job's relabeling. The error-budget rules assume a 99.9% availability SLO and a 99%
++# "faster than 0.5 s" latency SLO, the kit's defaults; change the constants for others.
++# Runbooks: governance/runbooks/sre-kit/<group>.md, added to omni-obs by omni-obs/0001-*.patch.
++groups:
++  - name: sre-kit.errors
++    rules:
++      - record: sre_kit:http_errors:ratio_rate5m
++        expr: |
++          (sum by (namespace, service) (rate(http_requests_total{service!="",code=~"5.."}[5m]))
++            or 0 * sum by (namespace, service) (rate(http_requests_total{service!=""}[5m])))
++          / sum by (namespace, service) (rate(http_requests_total{service!=""}[5m]))
++      - record: sre_kit:http_errors:ratio_rate30m
++        expr: |
++          (sum by (namespace, service) (rate(http_requests_total{service!="",code=~"5.."}[30m]))
++            or 0 * sum by (namespace, service) (rate(http_requests_total{service!=""}[30m])))
++          / sum by (namespace, service) (rate(http_requests_total{service!=""}[30m]))
++      - record: sre_kit:http_errors:ratio_rate1h
++        expr: |
++          (sum by (namespace, service) (rate(http_requests_total{service!="",code=~"5.."}[1h]))
++            or 0 * sum by (namespace, service) (rate(http_requests_total{service!=""}[1h])))
++          / sum by (namespace, service) (rate(http_requests_total{service!=""}[1h]))
++      - record: sre_kit:http_errors:ratio_rate6h
++        expr: |
++          (sum by (namespace, service) (rate(http_requests_total{service!="",code=~"5.."}[6h]))
++            or 0 * sum by (namespace, service) (rate(http_requests_total{service!=""}[6h])))
++          / sum by (namespace, service) (rate(http_requests_total{service!=""}[6h]))
++      - alert: SreKitErrorBudgetFastBurn
++        expr: |
++          sre_kit:http_errors:ratio_rate1h > (14.4 * 0.001)
++          and sre_kit:http_errors:ratio_rate5m > (14.4 * 0.001)
++        for: 2m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "{{ $labels.service }} is burning its error budget at 14.4x or more"
++          description: "5xx ratio over 1h and 5m is above 14.4x the 0.1% budget (now {{ $value | humanizePercentage }})."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md
++      - alert: SreKitErrorBudgetSlowBurn
++        expr: |
++          sre_kit:http_errors:ratio_rate6h > (6 * 0.001)
++          and sre_kit:http_errors:ratio_rate30m > (6 * 0.001)
++        for: 15m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.service }} is burning its error budget at 6x or more"
++          description: "5xx ratio over 6h and 30m is above 6x the 0.1% budget (now {{ $value | humanizePercentage }})."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md
++      - alert: SreKitHighErrorRatio
++        expr: sre_kit:http_errors:ratio_rate5m > 0.05
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "{{ $labels.service }} answers more than 5% of requests with 5xx"
++          description: "5xx ratio over 5m is {{ $value | humanizePercentage }}."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md
++
++  - name: sre-kit.latency
++    rules:
++      - record: sre_kit:http_slow:ratio_rate5m
++        expr: |
++          1 - sum by (namespace, service) (rate(http_request_duration_seconds_bucket{service!="",le="0.5"}[5m]))
++            / sum by (namespace, service) (rate(http_request_duration_seconds_count{service!=""}[5m]))
++      - record: sre_kit:http_slow:ratio_rate1h
++        expr: |
++          1 - sum by (namespace, service) (rate(http_request_duration_seconds_bucket{service!="",le="0.5"}[1h]))
++            / sum by (namespace, service) (rate(http_request_duration_seconds_count{service!=""}[1h]))
++      - alert: SreKitLatencyBudgetFastBurn
++        expr: |
++          sre_kit:http_slow:ratio_rate1h > (14.4 * 0.01)
++          and sre_kit:http_slow:ratio_rate5m > (14.4 * 0.01)
++        for: 2m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "{{ $labels.service }} is burning its latency budget at 14.4x or more"
++          description: "{{ $value | humanizePercentage }} of requests took longer than 0.5s (budget 1%)."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/latency.md
++      - alert: SreKitLatencyP99High
++        expr: |
++          histogram_quantile(0.99,
++            sum by (namespace, service, le) (rate(http_request_duration_seconds_bucket{service!=""}[5m]))) > 1
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.service }} p99 latency is above 1s"
++          description: "p99 over 5m is {{ $value | humanizeDuration }}."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/latency.md
++
++  - name: sre-kit.traffic
++    rules:
++      - alert: SreKitTrafficDrop
++        expr: |
++          sum by (namespace, service) (rate(http_requests_total{service!=""}[5m]))
++            < 0.2 * sum by (namespace, service) (rate(http_requests_total{service!=""}[1h] offset 5m))
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.service }} traffic fell below 20% of the previous hour"
++          description: "Request rate is {{ $value | humanize }}/s. Errors can look low simply because nobody is calling."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/traffic.md
++      - alert: SreKitRequestSeriesGone
++        expr: |
++          count by (namespace, service) (up{service!="", job!="blackbox"} == 1)
++            unless on (namespace, service) count by (namespace, service) (http_requests_total{service!=""})
++        for: 10m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.service }} is scraped but reports no request metrics"
++          description: "The target is up, but it exposes no http_requests_total series."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/traffic.md
++
++  - name: sre-kit.saturation
++    rules:
++      - alert: SreKitMemoryNearLimit
++        expr: |
++          label_replace(
++            max by (namespace, pod, container) (container_memory_working_set_bytes{container!="",container!="POD"})
++              / on (namespace, pod, container)
++            max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"}),
++            "service", "$1", "container", "(.+)") > 0.9
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.pod }} uses more than 90% of its memory limit"
++          description: "Working set is {{ $value | humanizePercentage }} of the limit; an OOMKill is likely next."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
++      - alert: SreKitCPUNearLimit
++        expr: |
++          label_replace(
++            sum by (namespace, pod, container) (rate(container_cpu_usage_seconds_total{container!="",container!="POD"}[5m]))
++              / on (namespace, pod, container)
++            max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="cpu"}),
++            "service", "$1", "container", "(.+)") > 0.9
++        for: 10m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.pod }} uses more than 90% of its CPU limit"
++          description: "CPU is {{ $value | humanizePercentage }} of the limit (it is being throttled)."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
++      - alert: SreKitOOMKilled
++        expr: |
++          label_replace(
++            (increase(kube_pod_container_status_restarts_total[15m]) > 0)
++              and on (namespace, pod, container)
++            (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1),
++            "service", "$1", "container", "(.+)")
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "{{ $labels.pod }} was OOMKilled"
++          description: "Container {{ $labels.container }} restarted after running out of memory in the last 15 minutes."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
++      - alert: SreKitCrashLooping
++        expr: |
++          label_replace(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"} == 1,
++            "service", "$1", "container", "(.+)")
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "{{ $labels.pod }} is in CrashLoopBackOff"
++          description: "Container {{ $labels.container }} keeps exiting."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
++      - alert: SreKitPodNotReady
++        expr: |
++          label_replace(
++            (kube_pod_status_ready{condition="false"} == 1)
++              * on (namespace, pod) group_left (label_app_kubernetes_io_name) kube_pod_labels,
++            "service", "$1", "label_app_kubernetes_io_name", "(.+)")
++        for: 10m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.pod }} has been NotReady for 10 minutes"
++          description: "The pod is out of its Service's endpoints."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
++      - alert: SreKitConnectionPoolSaturated
++        expr: |
++          max by (namespace, service) (db_pool_in_use{service!=""} / db_pool_max{service!=""}) > 0.9
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.service }} has used more than 90% of its connection pool"
++          description: "Pool in use is {{ $value | humanizePercentage }}; requests will start waiting for connections."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
++      - alert: SreKitNodeNotReady
++        expr: kube_node_status_condition{condition="Ready",status="true"} == 0
++        for: 5m
++        labels:
++          service: (cluster)
++          severity: page
++        annotations:
++          summary: "Node {{ $labels.node }} is NotReady"
++          description: "The kubelet on {{ $labels.node }} is not reporting Ready."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
++      - alert: SreKitNodeDiskFilling
++        expr: |
++          1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
++            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"} > 0.9
++        for: 10m
++        labels:
++          service: (cluster)
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} is more than 90% full"
++          description: "Used space is {{ $value | humanizePercentage }}."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
++
++  - name: sre-kit.canary
++    rules:
++      - record: sre_kit:http_errors:ratio_rate5m_by_track
++        expr: |
++          (sum by (namespace, service, track) (rate(http_requests_total{service!="",track=~"canary|stable",code=~"5.."}[5m]))
++            or 0 * sum by (namespace, service, track) (rate(http_requests_total{service!="",track=~"canary|stable"}[5m])))
++          / sum by (namespace, service, track) (rate(http_requests_total{service!="",track=~"canary|stable"}[5m]))
++      - alert: SreKitCanaryErrors
++        expr: |
++          (sre_kit:http_errors:ratio_rate5m_by_track{track="canary"} > 0.01)
++            and on (namespace, service)
++          (sre_kit:http_errors:ratio_rate5m_by_track{track="canary"}
++            > on (namespace, service) group_left
++           3 * clamp_min(sre_kit:http_errors:ratio_rate5m_by_track{track="stable"}, 0.001))
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "{{ $labels.service }} canary fails at least 3x as often as stable"
++          description: "Canary 5xx ratio is {{ $value | humanizePercentage }}. Consider aborting the rollout."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/canary.md
++      - alert: SreKitCanaryLatency
++        expr: |
++          histogram_quantile(0.95, sum by (namespace, service, le) (rate(http_request_duration_seconds_bucket{service!="",track="canary"}[5m])))
++            > 2 * histogram_quantile(0.95, sum by (namespace, service, le) (rate(http_request_duration_seconds_bucket{service!="",track="stable"}[5m])))
++        for: 10m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.service }} canary p95 is more than twice stable's"
++          description: "Canary p95 is {{ $value | humanizeDuration }}."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/canary.md
++
++  - name: sre-kit.telemetry
++    rules:
++      - alert: SreKitServiceScrapeDown
++        expr: avg by (namespace, service) (up{service!="", job!="blackbox"}) == 0
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "Every scrape target of {{ $labels.service }} is down"
++          description: "Prometheus can't read the service's metrics, so its other alerts can't fire either."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/telemetry.md
++      - alert: SreKitExporterDown
++        expr: label_replace(up{service=""} == 0, "service", "$1", "job", "(.+)")
++        for: 10m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "Scrape job {{ $labels.job }} target {{ $labels.instance }} is down"
++          description: "Signals that depend on this exporter show Unknown until it is back."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/telemetry.md
++      - alert: SreKitCollectorLosingData
++        expr: |
++          label_replace(
++            sum by (job) (rate({__name__=~"otelcol_(receiver_refused|exporter_send_failed|processor_dropped)_(spans|metric_points|log_records)(_total)?"}[5m])) > 1,
++            "service", "$1", "job", "(.+)")
++        for: 10m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "OTel Collector ({{ $labels.job }}) refuses, drops or fails to export telemetry"
++          description: "{{ $value | humanize }} items/s are being lost."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/telemetry.md
++
++  - name: sre-kit.logs_traces
++    rules:
++      - alert: SreKitErrorLogSpike
++        expr: |
++          label_replace(
++            sum by (namespace, app) (rate(log_metric_counter_error_lines{app!=""}[5m])) > 0.2
++              and
++            sum by (namespace, app) (rate(log_metric_counter_error_lines{app!=""}[5m]))
++              > 3 * sum by (namespace, app) (rate(log_metric_counter_error_lines{app!=""}[1h] offset 5m)),
++            "service", "$1", "app", "(.+)")
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "{{ $labels.service }} writes more than 3x its usual error log lines"
++          description: "{{ $value | humanize }} error lines/s (counted by Fluent Bit)."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/logs_traces.md
++      - alert: SreKitFailedTraces
++        expr: |
++          label_replace(
++            sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[5m]))
++              / sum by (service_name) (rate(traces_span_metrics_calls_total[5m])) > 0.05,
++            "service", "$1", "service_name", "(.+)")
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "More than 5% of {{ $labels.service }} spans end in an error"
++          description: "Error span ratio is {{ $value | humanizePercentage }} (from the trace collector's span metrics)."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/logs_traces.md
++
++  - name: sre-kit.probes
++    rules:
++      - alert: SreKitProbeFailing
++        expr: avg by (instance, service) (avg_over_time(probe_success[5m])) < 0.8
++        for: 2m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "Probe of {{ $labels.instance }} succeeds less than 80% of the time"
++          description: "Success over 5m is {{ $value | humanizePercentage }}."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md
++      - alert: SreKitProbeSlow
++        expr: max by (instance, service) (probe_duration_seconds) > 3
++        for: 10m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "Probe of {{ $labels.instance }} takes more than 3s"
++          description: "Probe duration is {{ $value | humanizeDuration }}."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md
++      - alert: SreKitTLSCertExpiresSoon
++        expr: min by (instance, service) (probe_ssl_earliest_cert_expiry - time()) / 86400 < 14
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "TLS certificate of {{ $labels.instance }} expires in under 14 days"
++          description: "{{ $value | humanize }} days left."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md
++      - alert: SreKitTLSCertExpiresVerySoon
++        expr: min by (instance, service) (probe_ssl_earliest_cert_expiry - time()) / 86400 < 3
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "TLS certificate of {{ $labels.instance }} expires in under 3 days"
++          description: "{{ $value | humanize }} days left."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md
++
++  - name: sre-kit.control_plane
++    rules:
++      - alert: SreKitArgoAppDegraded
++        expr: label_replace(argocd_app_info{health_status=~"Degraded|Missing"} == 1, "service", "$1", "name", "(.+)")
++        for: 5m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "Argo CD app {{ $labels.name }} is {{ $labels.health_status }}"
++          description: "The live state of {{ $labels.name }} is unhealthy. Argo CD auto-sync and self-heal stay on; fix the source in Git."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md
++      - alert: SreKitArgoAppOutOfSync
++        expr: label_replace(argocd_app_info{sync_status="OutOfSync"} == 1, "service", "$1", "name", "(.+)")
++        for: 30m
++        labels:
++          service: "{{ $labels.service }}"
++          severity: ticket
++        annotations:
++          summary: "Argo CD app {{ $labels.name }} has been OutOfSync for 30 minutes"
++          description: "Auto-sync should have reconciled it by now; a sync may be failing or blocked."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md
++      - alert: SreKitArgoSyncFailed
++        expr: |
++          label_replace(sum by (name) (increase(argocd_app_sync_total{phase=~"Error|Failed"}[15m])) > 0,
++            "service", "$1", "name", "(.+)")
++        labels:
++          service: "{{ $labels.service }}"
++          severity: page
++        annotations:
++          summary: "Argo CD sync of {{ $labels.name }} failed"
++          description: "{{ $value | humanize }} failed syncs in the last 15 minutes."
++          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md
+diff --git a/kubernetes/components/sre-kit/alertmanager/alertmanager.yaml b/kubernetes/components/sre-kit/alertmanager/alertmanager.yaml
+new file mode 100644
+index 0000000..34cf515
+--- /dev/null
++++ b/kubernetes/components/sre-kit/alertmanager/alertmanager.yaml
+@@ -0,0 +1,110 @@
++apiVersion: v1
++kind: ConfigMap
++metadata:
++  name: alertmanager-config
++data:
++  alertmanager.yml: |
++    route:
++      receiver: sre-kit
++      group_by: [alertname, service]
++      group_wait: 30s
++      group_interval: 5m
++      repeat_interval: 4h
++    receivers:
++      - name: sre-kit
++        webhook_configs:
++          # `sre-kit serve` on the machine running kind (Docker Desktop's name for the host).
++          # Change the URL for a cluster that is not on this laptop.
++          - url: http://host.docker.internal:8080/webhook/alertmanager
++            send_resolved: true
++            http_config:
++              authorization:
++                credentials_file: /etc/alertmanager/secrets/token
++---
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: alertmanager
++  labels:
++    app.kubernetes.io/name: alertmanager
++spec:
++  replicas: 1
++  selector:
++    matchLabels:
++      app.kubernetes.io/name: alertmanager
++  template:
++    metadata:
++      labels:
++        app.kubernetes.io/name: alertmanager
++    spec:
++      securityContext:
++        runAsNonRoot: true
++        runAsUser: 65534
++        fsGroup: 65534
++        seccompProfile:
++          type: RuntimeDefault
++      containers:
++        - name: alertmanager
++          image: quay.io/prometheus/alertmanager:v0.27.0
++          args:
++            - --config.file=/etc/alertmanager/config/alertmanager.yml
++            - --storage.path=/alertmanager
++            - --cluster.listen-address=   # one replica: no gossip
++          ports:
++            - name: web
++              containerPort: 9093
++          livenessProbe:
++            httpGet:
++              path: /-/healthy
++              port: web
++            timeoutSeconds: 5
++          readinessProbe:
++            httpGet:
++              path: /-/ready
++              port: web
++            timeoutSeconds: 5
++          resources:
++            requests:
++              cpu: 10m
++              memory: 32Mi
++            limits:
++              cpu: 100m
++              memory: 96Mi
++          securityContext:
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
++          volumeMounts:
++            - name: config
++              mountPath: /etc/alertmanager/config
++            - name: token
++              mountPath: /etc/alertmanager/secrets
++              readOnly: true
++            - name: data
++              mountPath: /alertmanager
++      volumes:
++        - name: config
++          configMap:
++            name: alertmanager-config
++        - name: token
++          secret:
++            secretName: sre-kit-webhook
++            optional: true
++        - name: data
++          emptyDir:
++            sizeLimit: 256Mi
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: alertmanager
++  labels:
++    app.kubernetes.io/name: alertmanager
++spec:
++  selector:
++    app.kubernetes.io/name: alertmanager
++  ports:
++    - name: web
++      port: 9093
++      targetPort: web
+diff --git a/kubernetes/components/sre-kit/alertmanager/kustomization.yaml b/kubernetes/components/sre-kit/alertmanager/kustomization.yaml
+new file mode 100644
+index 0000000..952932a
+--- /dev/null
++++ b/kubernetes/components/sre-kit/alertmanager/kustomization.yaml
+@@ -0,0 +1,8 @@
++# Alertmanager. Prometheus finds it through the `alerting` block (Service alertmanager,
++# port name web). It sends every alert to the kit's webhook receiver (`sre-kit serve`).
++# The webhook token is read from the optional Secret sre-kit-webhook (key token), which
++# `sre-kit lab up` creates from $SRE_KIT_WEBHOOK_TOKEN; it is never stored in this pack.
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++resources:
++  - alertmanager.yaml
+diff --git a/kubernetes/components/sre-kit/argocd-metrics/kustomization.yaml b/kubernetes/components/sre-kit/argocd-metrics/kustomization.yaml
+new file mode 100644
+index 0000000..6155df3
+--- /dev/null
++++ b/kubernetes/components/sre-kit/argocd-metrics/kustomization.yaml
+@@ -0,0 +1,13 @@
++# Scrapes Argo CD's own metrics endpoints in the argocd namespace (read-only; changes nothing in Argo CD).
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++configMapGenerator:
++  - name: sre-kit-scrape-argocd-metrics
++    files:
++      - argocd-metrics.yaml=scrape.yaml
++patches:
++  - path: mount.yaml
++    # target, so it also matches a Prometheus whose manifest sets a namespace
++    target:
++      kind: Deployment
++      name: prometheus
+diff --git a/kubernetes/components/sre-kit/argocd-metrics/mount.yaml b/kubernetes/components/sre-kit/argocd-metrics/mount.yaml
+new file mode 100644
+index 0000000..e8be3b8
+--- /dev/null
++++ b/kubernetes/components/sre-kit/argocd-metrics/mount.yaml
+@@ -0,0 +1,21 @@
++# Mounts this component's scrape file as /etc/sre-kit/scrape.d/argocd-metrics.yaml.
++# Prometheus allows a wildcard only in the last path element, so every component puts one
++# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++spec:
++  template:
++    spec:
++      containers:
++        - name: prometheus
++          volumeMounts:
++            - name: sre-kit-scrape-argocd-metrics
++              mountPath: /etc/sre-kit/scrape.d/argocd-metrics.yaml
++              subPath: argocd-metrics.yaml
++              readOnly: true
++      volumes:
++        - name: sre-kit-scrape-argocd-metrics
++          configMap:
++            name: sre-kit-scrape-argocd-metrics
+diff --git a/kubernetes/components/sre-kit/argocd-metrics/scrape.yaml b/kubernetes/components/sre-kit/argocd-metrics/scrape.yaml
+new file mode 100644
+index 0000000..a484eb8
+--- /dev/null
++++ b/kubernetes/components/sre-kit/argocd-metrics/scrape.yaml
+@@ -0,0 +1,10 @@
++scrape_configs:
++  - job_name: argocd-metrics           # application controller: argocd_app_info, argocd_app_sync_total
++    static_configs:
++      - targets: ['argocd-metrics.argocd.svc:8082']
++  - job_name: argocd-server-metrics
++    static_configs:
++      - targets: ['argocd-server-metrics.argocd.svc:8083']
++  - job_name: argocd-repo-server
++    static_configs:
++      - targets: ['argocd-repo-server.argocd.svc:8084']
+diff --git a/kubernetes/components/sre-kit/blackbox/blackbox-exporter.yaml b/kubernetes/components/sre-kit/blackbox/blackbox-exporter.yaml
+new file mode 100644
+index 0000000..0b731e1
+--- /dev/null
++++ b/kubernetes/components/sre-kit/blackbox/blackbox-exporter.yaml
+@@ -0,0 +1,86 @@
++apiVersion: v1
++kind: ConfigMap
++metadata:
++  name: blackbox-exporter-config
++data:
++  blackbox.yml: |
++    modules:
++      http_2xx:
++        prober: http
++        timeout: 5s
++        http:
++          preferred_ip_protocol: ip4
++          valid_status_codes: []   # 2xx
++---
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: blackbox-exporter
++  labels:
++    app.kubernetes.io/name: blackbox-exporter
++spec:
++  replicas: 1
++  selector:
++    matchLabels:
++      app.kubernetes.io/name: blackbox-exporter
++  template:
++    metadata:
++      labels:
++        app.kubernetes.io/name: blackbox-exporter
++    spec:
++      securityContext:
++        runAsNonRoot: true
++        runAsUser: 65534
++        seccompProfile:
++          type: RuntimeDefault
++      containers:
++        - name: blackbox-exporter
++          image: quay.io/prometheus/blackbox-exporter:v0.25.0
++          args:
++            - --config.file=/etc/blackbox/blackbox.yml
++          ports:
++            - name: http
++              containerPort: 9115
++          livenessProbe:
++            httpGet:
++              path: /-/healthy
++              port: http
++            timeoutSeconds: 5
++          readinessProbe:
++            httpGet:
++              path: /-/healthy
++              port: http
++            timeoutSeconds: 5
++          resources:
++            requests:
++              cpu: 10m
++              memory: 24Mi
++            limits:
++              cpu: 100m
++              memory: 64Mi
++          securityContext:
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
++          volumeMounts:
++            - name: config
++              mountPath: /etc/blackbox
++      volumes:
++        - name: config
++          configMap:
++            name: blackbox-exporter-config
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: blackbox-exporter
++  labels:
++    app.kubernetes.io/name: blackbox-exporter
++spec:
++  selector:
++    app.kubernetes.io/name: blackbox-exporter
++  ports:
++    - name: http
++      port: 9115
++      targetPort: http
+diff --git a/kubernetes/components/sre-kit/blackbox/kustomization.yaml b/kubernetes/components/sre-kit/blackbox/kustomization.yaml
+new file mode 100644
+index 0000000..63f9733
+--- /dev/null
++++ b/kubernetes/components/sre-kit/blackbox/kustomization.yaml
+@@ -0,0 +1,17 @@
++# blackbox-exporter. Probes every Service annotated sre-kit.io/probe="true" (path from
++# sre-kit.io/probe-path, default /). The probe's `instance` label is the URL, which is what
++# services.<name>.probe_targets lists in sre-kit.yaml.
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++resources:
++  - blackbox-exporter.yaml
++configMapGenerator:
++  - name: sre-kit-scrape-blackbox
++    files:
++      - blackbox.yaml=scrape.yaml
++patches:
++  - path: mount.yaml
++    # target, so it also matches a Prometheus whose manifest sets a namespace
++    target:
++      kind: Deployment
++      name: prometheus
+diff --git a/kubernetes/components/sre-kit/blackbox/mount.yaml b/kubernetes/components/sre-kit/blackbox/mount.yaml
+new file mode 100644
+index 0000000..42bce86
+--- /dev/null
++++ b/kubernetes/components/sre-kit/blackbox/mount.yaml
+@@ -0,0 +1,21 @@
++# Mounts this component's scrape file as /etc/sre-kit/scrape.d/blackbox.yaml.
++# Prometheus allows a wildcard only in the last path element, so every component puts one
++# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++spec:
++  template:
++    spec:
++      containers:
++        - name: prometheus
++          volumeMounts:
++            - name: sre-kit-scrape-blackbox
++              mountPath: /etc/sre-kit/scrape.d/blackbox.yaml
++              subPath: blackbox.yaml
++              readOnly: true
++      volumes:
++        - name: sre-kit-scrape-blackbox
++          configMap:
++            name: sre-kit-scrape-blackbox
+diff --git a/kubernetes/components/sre-kit/blackbox/scrape.yaml b/kubernetes/components/sre-kit/blackbox/scrape.yaml
+new file mode 100644
+index 0000000..95765cc
+--- /dev/null
++++ b/kubernetes/components/sre-kit/blackbox/scrape.yaml
+@@ -0,0 +1,25 @@
++scrape_configs:
++  - job_name: blackbox
++    metrics_path: /probe
++    params:
++      module: [http_2xx]
++    kubernetes_sd_configs:
++      - role: service
++    relabel_configs:
++      - source_labels: [__meta_kubernetes_service_annotation_sre_kit_io_probe]
++        regex: "true"
++        action: keep
++      - source_labels: [__meta_kubernetes_service_annotation_sre_kit_io_probe_path]
++        regex: ""
++        replacement: /
++        target_label: __meta_kubernetes_service_annotation_sre_kit_io_probe_path
++      - source_labels: [__address__, __meta_kubernetes_service_annotation_sre_kit_io_probe_path]
++        regex: '([^:]+)\.svc(?::(\d+))?;(.*)'
++        replacement: http://$1.svc:$2$3
++        target_label: __param_target
++      - source_labels: [__param_target]
++        target_label: instance
++      - source_labels: [__meta_kubernetes_service_name]
++        target_label: service
++      - target_label: __address__
++        replacement: blackbox-exporter:9115
+diff --git a/kubernetes/components/sre-kit/cadvisor/kustomization.yaml b/kubernetes/components/sre-kit/cadvisor/kustomization.yaml
+new file mode 100644
+index 0000000..bae6c07
+--- /dev/null
++++ b/kubernetes/components/sre-kit/cadvisor/kustomization.yaml
+@@ -0,0 +1,16 @@
++# Scrapes each kubelet's cAdvisor through the API server proxy (container CPU and memory).
++# Adds read access to nodes/proxy and nodes/metrics for the prometheus ServiceAccount.
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++resources:
++  - rbac.yaml
++configMapGenerator:
++  - name: sre-kit-scrape-cadvisor
++    files:
++      - cadvisor.yaml=scrape.yaml
++patches:
++  - path: mount.yaml
++    # target, so it also matches a Prometheus whose manifest sets a namespace
++    target:
++      kind: Deployment
++      name: prometheus
+diff --git a/kubernetes/components/sre-kit/cadvisor/mount.yaml b/kubernetes/components/sre-kit/cadvisor/mount.yaml
+new file mode 100644
+index 0000000..a377f29
+--- /dev/null
++++ b/kubernetes/components/sre-kit/cadvisor/mount.yaml
+@@ -0,0 +1,21 @@
++# Mounts this component's scrape file as /etc/sre-kit/scrape.d/cadvisor.yaml.
++# Prometheus allows a wildcard only in the last path element, so every component puts one
++# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++spec:
++  template:
++    spec:
++      containers:
++        - name: prometheus
++          volumeMounts:
++            - name: sre-kit-scrape-cadvisor
++              mountPath: /etc/sre-kit/scrape.d/cadvisor.yaml
++              subPath: cadvisor.yaml
++              readOnly: true
++      volumes:
++        - name: sre-kit-scrape-cadvisor
++          configMap:
++            name: sre-kit-scrape-cadvisor
+diff --git a/kubernetes/components/sre-kit/cadvisor/rbac.yaml b/kubernetes/components/sre-kit/cadvisor/rbac.yaml
+new file mode 100644
+index 0000000..532d5ce
+--- /dev/null
++++ b/kubernetes/components/sre-kit/cadvisor/rbac.yaml
+@@ -0,0 +1,23 @@
++apiVersion: rbac.authorization.k8s.io/v1
++kind: ClusterRole
++metadata:
++  name: sre-kit-cadvisor
++rules:
++  - apiGroups: [""]
++    resources: ["nodes/proxy", "nodes/metrics"]
++    verbs: ["get"]
++---
++apiVersion: rbac.authorization.k8s.io/v1
++kind: ClusterRoleBinding
++metadata:
++  name: sre-kit-cadvisor
++roleRef:
++  apiGroup: rbac.authorization.k8s.io
++  kind: ClusterRole
++  name: sre-kit-cadvisor
++subjects:
++  - kind: ServiceAccount
++    name: prometheus
++    # The overlay's namespace replaces "default" only when the prometheus ServiceAccount
++    # has no namespace of its own (as in this pack's base). If yours sets one, set it here.
++    namespace: omni-obs
+diff --git a/kubernetes/components/sre-kit/cadvisor/scrape.yaml b/kubernetes/components/sre-kit/cadvisor/scrape.yaml
+new file mode 100644
+index 0000000..178376c
+--- /dev/null
++++ b/kubernetes/components/sre-kit/cadvisor/scrape.yaml
+@@ -0,0 +1,23 @@
++scrape_configs:
++  - job_name: cadvisor
++    scheme: https
++    tls_config:
++      ca_file: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
++    authorization:
++      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
++    kubernetes_sd_configs:
++      - role: node
++    relabel_configs:
++      - target_label: __address__
++        replacement: kubernetes.default.svc:443
++      - source_labels: [__meta_kubernetes_node_name]
++        regex: (.+)
++        target_label: __metrics_path__
++        replacement: /api/v1/nodes/$1/proxy/metrics/cadvisor
++      - source_labels: [__meta_kubernetes_node_name]
++        target_label: node
++    metric_relabel_configs:
++      # keep only what the checks read, so a laptop Prometheus stays small
++      - source_labels: [__name__]
++        regex: container_cpu_usage_seconds_total|container_memory_working_set_bytes|container_oom_events_total
++        action: keep
+diff --git a/kubernetes/components/sre-kit/kube-state-metrics/kube-state-metrics.yaml b/kubernetes/components/sre-kit/kube-state-metrics/kube-state-metrics.yaml
+new file mode 100644
+index 0000000..0bd4cb6
+--- /dev/null
++++ b/kubernetes/components/sre-kit/kube-state-metrics/kube-state-metrics.yaml
+@@ -0,0 +1,104 @@
++apiVersion: v1
++kind: ServiceAccount
++metadata:
++  name: kube-state-metrics
++---
++apiVersion: rbac.authorization.k8s.io/v1
++kind: ClusterRole
++metadata:
++  name: sre-kit-kube-state-metrics
++rules:
++  - apiGroups: [""]
++    resources: ["nodes", "pods", "namespaces", "services", "endpoints", "persistentvolumeclaims", "persistentvolumes", "resourcequotas"]
++    verbs: ["list", "watch"]
++  - apiGroups: ["apps"]
++    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
++    verbs: ["list", "watch"]
++  - apiGroups: ["batch"]
++    resources: ["jobs", "cronjobs"]
++    verbs: ["list", "watch"]
++---
++apiVersion: rbac.authorization.k8s.io/v1
++kind: ClusterRoleBinding
++metadata:
++  name: sre-kit-kube-state-metrics
++roleRef:
++  apiGroup: rbac.authorization.k8s.io
++  kind: ClusterRole
++  name: sre-kit-kube-state-metrics
++subjects:
++  - kind: ServiceAccount
++    name: kube-state-metrics
++    namespace: default  # set by the overlay's namespace
++---
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: kube-state-metrics
++  labels:
++    app.kubernetes.io/name: kube-state-metrics
++spec:
++  replicas: 1
++  selector:
++    matchLabels:
++      app.kubernetes.io/name: kube-state-metrics
++  template:
++    metadata:
++      labels:
++        app.kubernetes.io/name: kube-state-metrics
++    spec:
++      serviceAccountName: kube-state-metrics
++      securityContext:
++        runAsNonRoot: true
++        runAsUser: 65534
++        seccompProfile:
++          type: RuntimeDefault
++      containers:
++        - name: kube-state-metrics
++          image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.12.0
++          args:
++            - --resources=pods,nodes,deployments,replicasets,statefulsets,daemonsets,jobs,cronjobs,namespaces,services
++            - --metric-labels-allowlist=pods=[app.kubernetes.io/name,track]
++          ports:
++            - name: http
++              containerPort: 8080
++            - name: telemetry
++              containerPort: 8081
++          livenessProbe:
++            httpGet:
++              path: /livez
++              port: http
++            initialDelaySeconds: 5
++            timeoutSeconds: 5
++          readinessProbe:
++            httpGet:
++              path: /readyz
++              port: telemetry
++            initialDelaySeconds: 5
++            timeoutSeconds: 5
++          resources:
++            requests:
++              cpu: 10m
++              memory: 48Mi
++            limits:
++              cpu: 200m
++              memory: 128Mi
++          securityContext:
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: kube-state-metrics
++  labels:
++    app.kubernetes.io/name: kube-state-metrics
++spec:
++  selector:
++    app.kubernetes.io/name: kube-state-metrics
++  ports:
++    - name: http
++      port: 8080
++      targetPort: http
+diff --git a/kubernetes/components/sre-kit/kube-state-metrics/kustomization.yaml b/kubernetes/components/sre-kit/kube-state-metrics/kustomization.yaml
+new file mode 100644
+index 0000000..01ec334
+--- /dev/null
++++ b/kubernetes/components/sre-kit/kube-state-metrics/kustomization.yaml
+@@ -0,0 +1,15 @@
++# kube-state-metrics (pod, container, node state) and its scrape job.
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++resources:
++  - kube-state-metrics.yaml
++configMapGenerator:
++  - name: sre-kit-scrape-kube-state-metrics
++    files:
++      - kube-state-metrics.yaml=scrape.yaml
++patches:
++  - path: mount.yaml
++    # target, so it also matches a Prometheus whose manifest sets a namespace
++    target:
++      kind: Deployment
++      name: prometheus
+diff --git a/kubernetes/components/sre-kit/kube-state-metrics/mount.yaml b/kubernetes/components/sre-kit/kube-state-metrics/mount.yaml
+new file mode 100644
+index 0000000..eedc5f9
+--- /dev/null
++++ b/kubernetes/components/sre-kit/kube-state-metrics/mount.yaml
+@@ -0,0 +1,21 @@
++# Mounts this component's scrape file as /etc/sre-kit/scrape.d/kube-state-metrics.yaml.
++# Prometheus allows a wildcard only in the last path element, so every component puts one
++# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++spec:
++  template:
++    spec:
++      containers:
++        - name: prometheus
++          volumeMounts:
++            - name: sre-kit-scrape-kube-state-metrics
++              mountPath: /etc/sre-kit/scrape.d/kube-state-metrics.yaml
++              subPath: kube-state-metrics.yaml
++              readOnly: true
++      volumes:
++        - name: sre-kit-scrape-kube-state-metrics
++          configMap:
++            name: sre-kit-scrape-kube-state-metrics
+diff --git a/kubernetes/components/sre-kit/kube-state-metrics/scrape.yaml b/kubernetes/components/sre-kit/kube-state-metrics/scrape.yaml
+new file mode 100644
+index 0000000..c80fd88
+--- /dev/null
++++ b/kubernetes/components/sre-kit/kube-state-metrics/scrape.yaml
+@@ -0,0 +1,5 @@
++scrape_configs:
++  - job_name: kube-state-metrics
++    honor_labels: true   # keep the namespace/pod/container labels kube-state-metrics reports
++    static_configs:
++      - targets: ['kube-state-metrics:8080']
+diff --git a/kubernetes/components/sre-kit/loki/config/fluent-bit.conf b/kubernetes/components/sre-kit/loki/config/fluent-bit.conf
+new file mode 100644
+index 0000000..5e01a48
+--- /dev/null
++++ b/kubernetes/components/sre-kit/loki/config/fluent-bit.conf
+@@ -0,0 +1,57 @@
++# Tails every container log on the node, adds Kubernetes metadata, sends the lines to
++# Loki with the labels namespace, app and container, and counts error lines for Prometheus
++# (log_metric_counter_error_lines, scraped from port 2021).
++[SERVICE]
++    Flush             2
++    Log_Level         warn
++    Parsers_File      /fluent-bit/etc/parsers.conf
++    HTTP_Server       On
++    HTTP_Listen       0.0.0.0
++    HTTP_Port         2020
++    Health_Check      On
++
++[INPUT]
++    Name              tail
++    Tag               kube.*
++    Path              /var/log/containers/*.log
++    Exclude_Path      /var/log/containers/fluent-bit-*.log
++    multiline.parser  cri
++    DB                /var/fluent-bit/state/tail.db
++    Mem_Buf_Limit     8MB
++    Skip_Long_Lines   On
++    Refresh_Interval  10
++
++[FILTER]
++    Name              kubernetes
++    Match             kube.*
++    Merge_Log         Off
++    Keep_Log          On
++    Labels            On
++    Annotations       Off
++
++[FILTER]
++    Name              log_to_metrics
++    Match             kube.*
++    Tag               log_metrics
++    Metric_Mode       counter
++    Metric_Name       error_lines
++    Metric_Description Error-looking log lines, by namespace and app.
++    Regex             log (?i)(error|exception|panic|fatal|failed|timeout|refused|denied)
++    Kubernetes_Mode   On
++    Add_Label         app $kubernetes['labels']['app.kubernetes.io/name']
++
++[OUTPUT]
++    Name              loki
++    Match             kube.*
++    Host              loki
++    Port              3100
++    Labels            job=fluent-bit, namespace=$kubernetes['namespace_name'], app=$kubernetes['labels']['app.kubernetes.io/name'], container=$kubernetes['container_name']
++    Line_Format       key_value
++    Drop_Single_Key   raw
++    Remove_Keys       kubernetes, stream, _p
++
++[OUTPUT]
++    Name              prometheus_exporter
++    Match             log_metrics
++    Host              0.0.0.0
++    Port              2021
+diff --git a/kubernetes/components/sre-kit/loki/config/loki.yaml b/kubernetes/components/sre-kit/loki/config/loki.yaml
+new file mode 100644
+index 0000000..b23dba5
+--- /dev/null
++++ b/kubernetes/components/sre-kit/loki/config/loki.yaml
+@@ -0,0 +1,42 @@
++# Loki single binary, filesystem storage in an emptyDir: a lab, not a production store.
++auth_enabled: false
++server:
++  http_listen_port: 3100
++  grpc_listen_port: 9095
++  log_level: warn
++common:
++  path_prefix: /loki
++  replication_factor: 1
++  ring:
++    kvstore:
++      store: inmemory
++  storage:
++    filesystem:
++      chunks_directory: /loki/chunks
++      rules_directory: /loki/rules
++schema_config:
++  configs:
++    - from: "2024-01-01"
++      store: tsdb
++      object_store: filesystem
++      schema: v13
++      index:
++        prefix: index_
++        period: 24h
++limits_config:
++  retention_period: 24h
++  ingestion_rate_mb: 4
++  ingestion_burst_size_mb: 8
++  max_query_series: 1000
++compactor:
++  working_directory: /loki/compactor
++  retention_enabled: true
++  delete_request_store: filesystem
++analytics:
++  reporting_enabled: false
++query_range:
++  results_cache:
++    cache:
++      embedded_cache:
++        enabled: true
++        max_size_mb: 32
+diff --git a/kubernetes/components/sre-kit/loki/fluent-bit.yaml b/kubernetes/components/sre-kit/loki/fluent-bit.yaml
+new file mode 100644
+index 0000000..398ef4d
+--- /dev/null
++++ b/kubernetes/components/sre-kit/loki/fluent-bit.yaml
+@@ -0,0 +1,98 @@
++apiVersion: v1
++kind: ServiceAccount
++metadata:
++  name: fluent-bit
++---
++apiVersion: rbac.authorization.k8s.io/v1
++kind: ClusterRole
++metadata:
++  name: sre-kit-fluent-bit
++rules:
++  - apiGroups: [""]
++    resources: ["namespaces", "pods"]
++    verbs: ["get", "list", "watch"]
++---
++apiVersion: rbac.authorization.k8s.io/v1
++kind: ClusterRoleBinding
++metadata:
++  name: sre-kit-fluent-bit
++roleRef:
++  apiGroup: rbac.authorization.k8s.io
++  kind: ClusterRole
++  name: sre-kit-fluent-bit
++subjects:
++  - kind: ServiceAccount
++    name: fluent-bit
++    namespace: default  # set by the overlay's namespace
++---
++apiVersion: apps/v1
++kind: DaemonSet
++metadata:
++  name: fluent-bit
++  labels:
++    app.kubernetes.io/name: fluent-bit
++spec:
++  selector:
++    matchLabels:
++      app.kubernetes.io/name: fluent-bit
++  template:
++    metadata:
++      labels:
++        app.kubernetes.io/name: fluent-bit
++    spec:
++      serviceAccountName: fluent-bit
++      securityContext:
++        seccompProfile:
++          type: RuntimeDefault
++      containers:
++        - name: fluent-bit
++          image: fluent/fluent-bit:3.1.9
++          args:
++            - --config=/fluent-bit/etc/conf/fluent-bit.conf
++          ports:
++            - name: http
++              containerPort: 2020
++            - name: metrics
++              containerPort: 2021
++          readinessProbe:
++            httpGet:
++              path: /api/v1/health
++              port: http
++            timeoutSeconds: 5
++          livenessProbe:
++            httpGet:
++              path: /
++              port: http
++            timeoutSeconds: 5
++          resources:
++            requests:
++              cpu: 20m
++              memory: 32Mi
++            limits:
++              cpu: 200m
++              memory: 96Mi
++          securityContext:
++            # reads root-owned files under /var/log on the node; writes only its own state dir
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
++              add: ["DAC_READ_SEARCH"]
++          volumeMounts:
++            - name: config
++              mountPath: /fluent-bit/etc/conf
++            - name: varlog
++              mountPath: /var/log
++              readOnly: true
++            - name: state
++              mountPath: /var/fluent-bit/state
++      volumes:
++        - name: config
++          configMap:
++            name: fluent-bit-config
++        - name: varlog
++          hostPath:
++            path: /var/log
++        - name: state
++          emptyDir:
++            sizeLimit: 64Mi
+diff --git a/kubernetes/components/sre-kit/loki/kustomization.yaml b/kubernetes/components/sre-kit/loki/kustomization.yaml
+new file mode 100644
+index 0000000..22f7451
+--- /dev/null
++++ b/kubernetes/components/sre-kit/loki/kustomization.yaml
+@@ -0,0 +1,28 @@
++# Loki (single binary) and a Fluent Bit DaemonSet that collects container logs into it.
++# Fluent Bit also counts error lines (log_metric_counter_error_lines) for the
++# logs_traces alert rule; the `fluent-bit` scrape job reads them.
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++resources:
++  - loki.yaml
++  - fluent-bit.yaml
++configMapGenerator:
++  - name: loki-config
++    files:
++      - loki.yaml=config/loki.yaml
++    options:
++      disableNameSuffixHash: true
++  - name: fluent-bit-config
++    files:
++      - fluent-bit.conf=config/fluent-bit.conf
++    options:
++      disableNameSuffixHash: true
++  - name: sre-kit-scrape-loki
++    files:
++      - loki.yaml=scrape.yaml
++patches:
++  - path: mount.yaml
++    # target, so it also matches a Prometheus whose manifest sets a namespace
++    target:
++      kind: Deployment
++      name: prometheus
+diff --git a/kubernetes/components/sre-kit/loki/loki.yaml b/kubernetes/components/sre-kit/loki/loki.yaml
+new file mode 100644
+index 0000000..fbdc3b9
+--- /dev/null
++++ b/kubernetes/components/sre-kit/loki/loki.yaml
+@@ -0,0 +1,83 @@
++apiVersion: apps/v1
++kind: StatefulSet
++metadata:
++  name: loki
++  labels:
++    app.kubernetes.io/name: loki
++spec:
++  serviceName: loki
++  replicas: 1
++  selector:
++    matchLabels:
++      app.kubernetes.io/name: loki
++  template:
++    metadata:
++      labels:
++        app.kubernetes.io/name: loki
++    spec:
++      securityContext:
++        runAsNonRoot: true
++        runAsUser: 10001
++        fsGroup: 10001
++        seccompProfile:
++          type: RuntimeDefault
++      containers:
++        - name: loki
++          image: grafana/loki:3.1.1
++          args:
++            - -config.file=/etc/loki/loki.yaml
++          ports:
++            - name: http
++              containerPort: 3100
++            - name: grpc
++              containerPort: 9095
++          readinessProbe:
++            httpGet:
++              path: /ready
++              port: http
++            initialDelaySeconds: 15
++            timeoutSeconds: 5
++          livenessProbe:
++            httpGet:
++              path: /ready
++              port: http
++            initialDelaySeconds: 60
++            timeoutSeconds: 5
++          resources:
++            requests:
++              cpu: 50m
++              memory: 128Mi
++            limits:
++              cpu: 500m
++              memory: 384Mi
++          securityContext:
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
++          volumeMounts:
++            - name: config
++              mountPath: /etc/loki
++            - name: data
++              mountPath: /loki
++      volumes:
++        - name: config
++          configMap:
++            name: loki-config
++        - name: data
++          emptyDir:
++            sizeLimit: 1Gi
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: loki
++  labels:
++    app.kubernetes.io/name: loki
++spec:
++  selector:
++    app.kubernetes.io/name: loki
++  ports:
++    - name: http
++      port: 3100
++      targetPort: http
+diff --git a/kubernetes/components/sre-kit/loki/mount.yaml b/kubernetes/components/sre-kit/loki/mount.yaml
+new file mode 100644
+index 0000000..8445454
+--- /dev/null
++++ b/kubernetes/components/sre-kit/loki/mount.yaml
+@@ -0,0 +1,21 @@
++# Mounts this component's scrape file as /etc/sre-kit/scrape.d/loki.yaml.
++# Prometheus allows a wildcard only in the last path element, so every component puts one
++# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++spec:
++  template:
++    spec:
++      containers:
++        - name: prometheus
++          volumeMounts:
++            - name: sre-kit-scrape-loki
++              mountPath: /etc/sre-kit/scrape.d/loki.yaml
++              subPath: loki.yaml
++              readOnly: true
++      volumes:
++        - name: sre-kit-scrape-loki
++          configMap:
++            name: sre-kit-scrape-loki
+diff --git a/kubernetes/components/sre-kit/loki/scrape.yaml b/kubernetes/components/sre-kit/loki/scrape.yaml
+new file mode 100644
+index 0000000..122558b
+--- /dev/null
++++ b/kubernetes/components/sre-kit/loki/scrape.yaml
+@@ -0,0 +1,21 @@
++scrape_configs:
++  - job_name: fluent-bit
++    kubernetes_sd_configs:
++      - role: pod
++        namespaces:
++          own_namespace: true
++    relabel_configs:
++      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_container_port_number]
++        regex: fluent-bit;2021
++        action: keep
++    metric_relabel_configs:
++      - source_labels: [__name__]
++        regex: log_metric_counter_error_lines
++        action: keep
++  - job_name: loki
++    static_configs:
++      - targets: ['loki:3100']
++    metric_relabel_configs:
++      - source_labels: [__name__]
++        regex: loki_distributor_lines_received_total|loki_ingester_streams_created_total|loki_request_duration_seconds_count
++        action: keep
+diff --git a/kubernetes/components/sre-kit/node-exporter/kustomization.yaml b/kubernetes/components/sre-kit/node-exporter/kustomization.yaml
+new file mode 100644
+index 0000000..75c7d57
+--- /dev/null
++++ b/kubernetes/components/sre-kit/node-exporter/kustomization.yaml
+@@ -0,0 +1,15 @@
++# node-exporter DaemonSet (node disk space and I/O) and its scrape job.
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++resources:
++  - node-exporter.yaml
++configMapGenerator:
++  - name: sre-kit-scrape-node-exporter
++    files:
++      - node-exporter.yaml=scrape.yaml
++patches:
++  - path: mount.yaml
++    # target, so it also matches a Prometheus whose manifest sets a namespace
++    target:
++      kind: Deployment
++      name: prometheus
+diff --git a/kubernetes/components/sre-kit/node-exporter/mount.yaml b/kubernetes/components/sre-kit/node-exporter/mount.yaml
+new file mode 100644
+index 0000000..b723f33
+--- /dev/null
++++ b/kubernetes/components/sre-kit/node-exporter/mount.yaml
+@@ -0,0 +1,21 @@
++# Mounts this component's scrape file as /etc/sre-kit/scrape.d/node-exporter.yaml.
++# Prometheus allows a wildcard only in the last path element, so every component puts one
++# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++spec:
++  template:
++    spec:
++      containers:
++        - name: prometheus
++          volumeMounts:
++            - name: sre-kit-scrape-node-exporter
++              mountPath: /etc/sre-kit/scrape.d/node-exporter.yaml
++              subPath: node-exporter.yaml
++              readOnly: true
++      volumes:
++        - name: sre-kit-scrape-node-exporter
++          configMap:
++            name: sre-kit-scrape-node-exporter
+diff --git a/kubernetes/components/sre-kit/node-exporter/node-exporter.yaml b/kubernetes/components/sre-kit/node-exporter/node-exporter.yaml
+new file mode 100644
+index 0000000..be227a1
+--- /dev/null
++++ b/kubernetes/components/sre-kit/node-exporter/node-exporter.yaml
+@@ -0,0 +1,90 @@
++apiVersion: apps/v1
++kind: DaemonSet
++metadata:
++  name: node-exporter
++  labels:
++    app.kubernetes.io/name: node-exporter
++spec:
++  selector:
++    matchLabels:
++      app.kubernetes.io/name: node-exporter
++  template:
++    metadata:
++      labels:
++        app.kubernetes.io/name: node-exporter
++    spec:
++      hostPID: true
++      securityContext:
++        runAsNonRoot: true
++        runAsUser: 65534
++        seccompProfile:
++          type: RuntimeDefault
++      containers:
++        - name: node-exporter
++          image: quay.io/prometheus/node-exporter:v1.8.1
++          args:
++            - --path.procfs=/host/proc
++            - --path.sysfs=/host/sys
++            - --path.rootfs=/host/root
++            - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|run/k3s|var/lib/docker/.+|var/lib/kubelet/.+)($|/)
++          ports:
++            - name: metrics
++              containerPort: 9100
++          livenessProbe:
++            httpGet:
++              path: /
++              port: metrics
++            timeoutSeconds: 5
++          readinessProbe:
++            httpGet:
++              path: /
++              port: metrics
++            timeoutSeconds: 5
++          resources:
++            requests:
++              cpu: 10m
++              memory: 24Mi
++            limits:
++              cpu: 200m
++              memory: 64Mi
++          securityContext:
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
++          volumeMounts:
++            - name: proc
++              mountPath: /host/proc
++              readOnly: true
++            - name: sys
++              mountPath: /host/sys
++              readOnly: true
++            - name: root
++              mountPath: /host/root
++              mountPropagation: HostToContainer
++              readOnly: true
++      volumes:
++        - name: proc
++          hostPath:
++            path: /proc
++        - name: sys
++          hostPath:
++            path: /sys
++        - name: root
++          hostPath:
++            path: /
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: node-exporter
++  labels:
++    app.kubernetes.io/name: node-exporter
++spec:
++  clusterIP: None
++  selector:
++    app.kubernetes.io/name: node-exporter
++  ports:
++    - name: metrics
++      port: 9100
++      targetPort: metrics
+diff --git a/kubernetes/components/sre-kit/node-exporter/scrape.yaml b/kubernetes/components/sre-kit/node-exporter/scrape.yaml
+new file mode 100644
+index 0000000..fa2f5ed
+--- /dev/null
++++ b/kubernetes/components/sre-kit/node-exporter/scrape.yaml
+@@ -0,0 +1,12 @@
++scrape_configs:
++  - job_name: node-exporter
++    kubernetes_sd_configs:
++      - role: endpoints
++        namespaces:
++          own_namespace: true
++    relabel_configs:
++      - source_labels: [__meta_kubernetes_service_name]
++        regex: node-exporter
++        action: keep
++      - source_labels: [__meta_kubernetes_pod_node_name]
++        target_label: node
+diff --git a/kubernetes/components/sre-kit/tempo/collector.yaml b/kubernetes/components/sre-kit/tempo/collector.yaml
+new file mode 100644
+index 0000000..9337f9a
+--- /dev/null
++++ b/kubernetes/components/sre-kit/tempo/collector.yaml
+@@ -0,0 +1,89 @@
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: sre-kit-trace-collector
++  labels:
++    app.kubernetes.io/name: sre-kit-trace-collector
++spec:
++  replicas: 1
++  selector:
++    matchLabels:
++      app.kubernetes.io/name: sre-kit-trace-collector
++  template:
++    metadata:
++      labels:
++        app.kubernetes.io/name: sre-kit-trace-collector
++    spec:
++      securityContext:
++        runAsNonRoot: true
++        runAsUser: 10001
++        seccompProfile:
++          type: RuntimeDefault
++      containers:
++        - name: collector
++          image: otel/opentelemetry-collector-contrib:0.104.0
++          args:
++            - --config=/etc/otelcol/collector.yaml
++          ports:
++            - name: otlp-grpc
++              containerPort: 4317
++            - name: otlp-http
++              containerPort: 4318
++            - name: spanmetrics
++              containerPort: 8889
++            - name: self
++              containerPort: 8888
++            - name: health
++              containerPort: 13133
++          readinessProbe:
++            httpGet:
++              path: /
++              port: health
++            timeoutSeconds: 5
++          livenessProbe:
++            httpGet:
++              path: /
++              port: health
++            timeoutSeconds: 5
++          resources:
++            requests:
++              cpu: 20m
++              memory: 64Mi
++            limits:
++              cpu: 300m
++              memory: 192Mi
++          securityContext:
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
++          volumeMounts:
++            - name: config
++              mountPath: /etc/otelcol
++      volumes:
++        - name: config
++          configMap:
++            name: sre-kit-trace-collector-config
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: sre-kit-trace-collector
++  labels:
++    app.kubernetes.io/name: sre-kit-trace-collector
++spec:
++  selector:
++    app.kubernetes.io/name: sre-kit-trace-collector
++  ports:
++    - name: otlp-grpc
++      port: 4317
++      targetPort: otlp-grpc
++    - name: otlp-http
++      port: 4318
++      targetPort: otlp-http
++    - name: spanmetrics
++      port: 8889
++      targetPort: spanmetrics
++    - name: self
++      port: 8888
++      targetPort: self
+diff --git a/kubernetes/components/sre-kit/tempo/config/collector.yaml b/kubernetes/components/sre-kit/tempo/config/collector.yaml
+new file mode 100644
+index 0000000..68923c8
+--- /dev/null
++++ b/kubernetes/components/sre-kit/tempo/config/collector.yaml
+@@ -0,0 +1,47 @@
++# Trace collector for the pack: receives OTLP from services, turns spans into request
++# and error counts (spanmetrics) for Prometheus, and forwards the traces to Tempo.
++receivers:
++  otlp:
++    protocols:
++      grpc:
++        endpoint: 0.0.0.0:4317
++      http:
++        endpoint: 0.0.0.0:4318
++processors:
++  memory_limiter:
++    check_interval: 1s
++    limit_percentage: 80
++    spike_limit_percentage: 20
++  batch: {}
++connectors:
++  spanmetrics:
++    histogram:
++      explicit:
++        buckets: [10ms, 50ms, 100ms, 250ms, 500ms, 1s, 2.5s, 5s]
++    metrics_flush_interval: 15s
++exporters:
++  otlp/tempo:
++    endpoint: tempo:4317
++    tls:
++      insecure: true
++  prometheus:
++    endpoint: 0.0.0.0:8889
++    resource_to_telemetry_conversion:
++      enabled: false
++extensions:
++  health_check:
++    endpoint: 0.0.0.0:13133
++service:
++  extensions: [health_check]
++  telemetry:
++    metrics:
++      address: 0.0.0.0:8888
++  pipelines:
++    traces:
++      receivers: [otlp]
++      processors: [memory_limiter, batch]
++      exporters: [otlp/tempo, spanmetrics]
++    metrics/spanmetrics:
++      receivers: [spanmetrics]
++      processors: [memory_limiter]
++      exporters: [prometheus]
+diff --git a/kubernetes/components/sre-kit/tempo/config/tempo.yaml b/kubernetes/components/sre-kit/tempo/config/tempo.yaml
+new file mode 100644
+index 0000000..dd4e846
+--- /dev/null
++++ b/kubernetes/components/sre-kit/tempo/config/tempo.yaml
+@@ -0,0 +1,28 @@
++# Tempo single binary, local storage in an emptyDir: a lab, not a production store.
++stream_over_http_enabled: true
++server:
++  http_listen_port: 3200
++  grpc_listen_port: 9096
++  log_level: warn
++distributor:
++  receivers:
++    otlp:
++      protocols:
++        grpc:
++          endpoint: 0.0.0.0:4317
++        http:
++          endpoint: 0.0.0.0:4318
++ingester:
++  max_block_duration: 5m
++compactor:
++  compaction:
++    block_retention: 24h
++storage:
++  trace:
++    backend: local
++    wal:
++      path: /var/tempo/wal
++    local:
++      path: /var/tempo/blocks
++usage_report:
++  reporting_enabled: false
+diff --git a/kubernetes/components/sre-kit/tempo/kustomization.yaml b/kubernetes/components/sre-kit/tempo/kustomization.yaml
+new file mode 100644
+index 0000000..4f2f9d9
+--- /dev/null
++++ b/kubernetes/components/sre-kit/tempo/kustomization.yaml
+@@ -0,0 +1,28 @@
++# Tempo (single binary) and the sre-kit trace collector in front of it. Services send
++# OTLP to sre-kit-trace-collector:4317/4318; the collector forwards to Tempo and exposes
++# span metrics (traces_span_metrics_calls_total) and its own otelcol_* metrics.
++apiVersion: kustomize.config.k8s.io/v1alpha1
++kind: Component
++resources:
++  - tempo.yaml
++  - collector.yaml
++configMapGenerator:
++  - name: tempo-config
++    files:
++      - tempo.yaml=config/tempo.yaml
++    options:
++      disableNameSuffixHash: true
++  - name: sre-kit-trace-collector-config
++    files:
++      - collector.yaml=config/collector.yaml
++    options:
++      disableNameSuffixHash: true
++  - name: sre-kit-scrape-tempo
++    files:
++      - tempo.yaml=scrape.yaml
++patches:
++  - path: mount.yaml
++    # target, so it also matches a Prometheus whose manifest sets a namespace
++    target:
++      kind: Deployment
++      name: prometheus
+diff --git a/kubernetes/components/sre-kit/tempo/mount.yaml b/kubernetes/components/sre-kit/tempo/mount.yaml
+new file mode 100644
+index 0000000..aadfabf
+--- /dev/null
++++ b/kubernetes/components/sre-kit/tempo/mount.yaml
+@@ -0,0 +1,21 @@
++# Mounts this component's scrape file as /etc/sre-kit/scrape.d/tempo.yaml.
++# Prometheus allows a wildcard only in the last path element, so every component puts one
++# file into the same directory (subPath) and prometheus.yml globs /etc/sre-kit/scrape.d/*.yaml.
++apiVersion: apps/v1
++kind: Deployment
++metadata:
++  name: prometheus
++spec:
++  template:
++    spec:
++      containers:
++        - name: prometheus
++          volumeMounts:
++            - name: sre-kit-scrape-tempo
++              mountPath: /etc/sre-kit/scrape.d/tempo.yaml
++              subPath: tempo.yaml
++              readOnly: true
++      volumes:
++        - name: sre-kit-scrape-tempo
++          configMap:
++            name: sre-kit-scrape-tempo
+diff --git a/kubernetes/components/sre-kit/tempo/scrape.yaml b/kubernetes/components/sre-kit/tempo/scrape.yaml
+new file mode 100644
+index 0000000..8021922
+--- /dev/null
++++ b/kubernetes/components/sre-kit/tempo/scrape.yaml
+@@ -0,0 +1,14 @@
++scrape_configs:
++  - job_name: sre-kit-trace-collector     # span metrics
++    static_configs:
++      - targets: ['sre-kit-trace-collector:8889']
++  - job_name: sre-kit-trace-collector-self   # otelcol_* (refused, dropped, failed)
++    static_configs:
++      - targets: ['sre-kit-trace-collector:8888']
++  - job_name: tempo
++    static_configs:
++      - targets: ['tempo:3200']
++    metric_relabel_configs:
++      - source_labels: [__name__]
++        regex: tempo_distributor_spans_received_total|tempo_ingester_live_traces|tempo_request_duration_seconds_count
++        action: keep
+diff --git a/kubernetes/components/sre-kit/tempo/tempo.yaml b/kubernetes/components/sre-kit/tempo/tempo.yaml
+new file mode 100644
+index 0000000..c641ceb
+--- /dev/null
++++ b/kubernetes/components/sre-kit/tempo/tempo.yaml
+@@ -0,0 +1,88 @@
++apiVersion: apps/v1
++kind: StatefulSet
++metadata:
++  name: tempo
++  labels:
++    app.kubernetes.io/name: tempo
++spec:
++  serviceName: tempo
++  replicas: 1
++  selector:
++    matchLabels:
++      app.kubernetes.io/name: tempo
++  template:
++    metadata:
++      labels:
++        app.kubernetes.io/name: tempo
++    spec:
++      securityContext:
++        runAsNonRoot: true
++        runAsUser: 10001
++        fsGroup: 10001
++        seccompProfile:
++          type: RuntimeDefault
++      containers:
++        - name: tempo
++          image: grafana/tempo:2.5.0
++          args:
++            - -config.file=/etc/tempo/tempo.yaml
++          ports:
++            - name: http
++              containerPort: 3200
++            - name: otlp-grpc
++              containerPort: 4317
++            - name: otlp-http
++              containerPort: 4318
++          readinessProbe:
++            httpGet:
++              path: /ready
++              port: http
++            initialDelaySeconds: 15
++            timeoutSeconds: 5
++          livenessProbe:
++            httpGet:
++              path: /ready
++              port: http
++            initialDelaySeconds: 60
++            timeoutSeconds: 5
++          resources:
++            requests:
++              cpu: 50m
++              memory: 128Mi
++            limits:
++              cpu: 500m
++              memory: 384Mi
++          securityContext:
++            allowPrivilegeEscalation: false
++            readOnlyRootFilesystem: true
++            capabilities:
++              drop: ["ALL"]
++          volumeMounts:
++            - name: config
++              mountPath: /etc/tempo
++            - name: data
++              mountPath: /var/tempo
++      volumes:
++        - name: config
++          configMap:
++            name: tempo-config
++        - name: data
++          emptyDir:
++            sizeLimit: 1Gi
++---
++apiVersion: v1
++kind: Service
++metadata:
++  name: tempo
++  labels:
++    app.kubernetes.io/name: tempo
++spec:
++  selector:
++    app.kubernetes.io/name: tempo
++  ports:
++    - name: http
++      port: 3200
++      targetPort: http
++    - name: otlp-grpc
++      port: 4317
++      targetPort: otlp-grpc
+diff --git a/kubernetes/overlays/single/kustomization.yaml b/kubernetes/overlays/single/kustomization.yaml
+index 2f0da49..cb7edca 100644
+--- a/kubernetes/overlays/single/kustomization.yaml
++++ b/kubernetes/overlays/single/kustomization.yaml
+@@ -8,6 +8,17 @@ resources:
+ components:
+   - ../../components/thanos
+   - ../../components/minio
++  # sre-incident-kit detection pack (kubernetes/components/sre-kit/README.md).
++  # Turn them on one at a time; each adds its own scrape file and Prometheus mount.
++  - ../../components/sre-kit/alert-rules
++  # - ../../components/sre-kit/kube-state-metrics
++  # - ../../components/sre-kit/node-exporter
++  # - ../../components/sre-kit/cadvisor
++  # - ../../components/sre-kit/argocd-metrics
++  # - ../../components/sre-kit/blackbox
++  # - ../../components/sre-kit/alertmanager
++  # - ../../components/sre-kit/loki
++  # - ../../components/sre-kit/tempo
+ 
+ labels:
+   - includeSelectors: false
+@@ -30,6 +41,21 @@ patches:
+               cluster: cluster-local
+           rule_files:
+             - /etc/prometheus/rules/*.yaml
++            # sre-kit components mount rule and scrape files here; an empty glob is fine.
++            - /etc/sre-kit/rules.d/*.yaml
++          scrape_config_files:
++            - /etc/sre-kit/scrape.d/*.yaml
++          alerting:
++            alertmanagers:
++              # Finds the sre-kit alertmanager component when it is on.
++              - kubernetes_sd_configs:
++                  - role: endpoints
++                    namespaces:
++                      own_namespace: true
++                relabel_configs:
++                  - source_labels: [__meta_kubernetes_service_name, __meta_kubernetes_endpoint_port_name]
++                    regex: alertmanager;web
++                    action: keep
+           scrape_configs:
+             - job_name: 'otel-collector'
+               static_configs:
+-- 
+2.50.1 (Apple Git-155)
+

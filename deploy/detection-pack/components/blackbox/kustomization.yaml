@@ -1,0 +1,17 @@
+# blackbox-exporter. Probes every Service annotated sre-kit.io/probe="true" (path from
+# sre-kit.io/probe-path, default /). The probe's `instance` label is the URL, which is what
+# services.<name>.probe_targets lists in sre-kit.yaml.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+resources:
+  - blackbox-exporter.yaml
+configMapGenerator:
+  - name: sre-kit-scrape-blackbox
+    files:
+      - blackbox.yaml=scrape.yaml
+patches:
+  - path: mount.yaml
+    # target, so it also matches a Prometheus whose manifest sets a namespace
+    target:
+      kind: Deployment
+      name: prometheus

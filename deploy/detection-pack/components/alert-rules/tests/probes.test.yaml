@@ -1,0 +1,45 @@
+rule_files:
+  - ../sre-kit-alerts.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - {series: 'probe_success{job="blackbox",service="sample",instance="http://sample.lab.svc:8080/healthz"}', values: '0x20'}
+      - {series: 'probe_duration_seconds{job="blackbox",service="sample",instance="http://sample.lab.svc:8080/healthz"}', values: '4x20'}
+      # certificates expiring in 10 days and in 2 days (time() is 0 at the start of a test)
+      - {series: 'probe_ssl_earliest_cert_expiry{job="blackbox",service="shop",instance="https://shop.lab.svc/"}', values: '864000x20'}
+      - {series: 'probe_ssl_earliest_cert_expiry{job="blackbox",service="admin",instance="https://admin.lab.svc/"}', values: '172800x20'}
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SreKitProbeFailing
+        exp_alerts:
+          - exp_labels: {service: sample, instance: "http://sample.lab.svc:8080/healthz", severity: page}
+            exp_annotations: {"description": "Success over 5m is 0%.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md", "summary": "Probe of http://sample.lab.svc:8080/healthz succeeds less than 80% of the time"}
+      - eval_time: 15m
+        alertname: SreKitProbeSlow
+        exp_alerts:
+          - exp_labels: {service: sample, instance: "http://sample.lab.svc:8080/healthz", severity: ticket}
+            exp_annotations: {"description": "Probe duration is 4s.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md", "summary": "Probe of http://sample.lab.svc:8080/healthz takes more than 3s"}
+      - eval_time: 5m
+        alertname: SreKitTLSCertExpiresSoon
+        exp_alerts:
+          - exp_labels: {service: admin, instance: "https://admin.lab.svc/", severity: ticket}
+            exp_annotations: {"description": "1.997 days left.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md", "summary": "TLS certificate of https://admin.lab.svc/ expires in under 14 days"}
+          - exp_labels: {service: shop, instance: "https://shop.lab.svc/", severity: ticket}
+            exp_annotations: {"description": "9.997 days left.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md", "summary": "TLS certificate of https://shop.lab.svc/ expires in under 14 days"}
+      - eval_time: 5m
+        alertname: SreKitTLSCertExpiresVerySoon
+        exp_alerts:
+          - exp_labels: {service: admin, instance: "https://admin.lab.svc/", severity: page}
+            exp_annotations: {"description": "1.997 days left.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md", "summary": "TLS certificate of https://admin.lab.svc/ expires in under 3 days"}
+  # Healthy: probes succeed quickly and the certificate has 90 days left.
+  - interval: 1m
+    input_series:
+      - {series: 'probe_success{job="blackbox",service="sample",instance="http://sample.lab.svc:8080/healthz"}', values: '1x20'}
+      - {series: 'probe_duration_seconds{job="blackbox",service="sample",instance="http://sample.lab.svc:8080/healthz"}', values: '0.05x20'}
+      - {series: 'probe_ssl_earliest_cert_expiry{job="blackbox",service="shop",instance="https://shop.lab.svc/"}', values: '7776000x20'}
+    alert_rule_test:
+      - {eval_time: 15m, alertname: SreKitProbeFailing, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitProbeSlow, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitTLSCertExpiresSoon, exp_alerts: []}
+      - {eval_time: 15m, alertname: SreKitTLSCertExpiresVerySoon, exp_alerts: []}

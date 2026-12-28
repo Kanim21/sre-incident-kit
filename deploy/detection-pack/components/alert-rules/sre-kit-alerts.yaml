@@ -1,0 +1,413 @@
+# sre-kit detection pack alert rules: one group per signal group of the kit's Detection tool
+# (errors, latency, traffic, saturation, canary, telemetry, logs_traces, probes,
+# control_plane). Every alert has the labels `service` and `severity` (page or ticket) and
+# a `runbook_url` annotation. Unit tests: tests/*.test.yaml (`promtool test rules`).
+#
+# Service series carry `service` (and `namespace`, `track`) from the kubernetes-pods scrape
+# job's relabeling. The error-budget rules assume a 99.9% availability SLO and a 99%
+# "faster than 0.5 s" latency SLO, the kit's defaults; change the constants for others.
+# Runbooks: governance/runbooks/sre-kit/<group>.md, added to omni-obs by omni-obs/0001-*.patch.
+groups:
+  - name: sre-kit.errors
+    rules:
+      - record: sre_kit:http_errors:ratio_rate5m
+        expr: |
+          (sum by (namespace, service) (rate(http_requests_total{service!="",code=~"5.."}[5m]))
+            or 0 * sum by (namespace, service) (rate(http_requests_total{service!=""}[5m])))
+          / sum by (namespace, service) (rate(http_requests_total{service!=""}[5m]))
+      - record: sre_kit:http_errors:ratio_rate30m
+        expr: |
+          (sum by (namespace, service) (rate(http_requests_total{service!="",code=~"5.."}[30m]))
+            or 0 * sum by (namespace, service) (rate(http_requests_total{service!=""}[30m])))
+          / sum by (namespace, service) (rate(http_requests_total{service!=""}[30m]))
+      - record: sre_kit:http_errors:ratio_rate1h
+        expr: |
+          (sum by (namespace, service) (rate(http_requests_total{service!="",code=~"5.."}[1h]))
+            or 0 * sum by (namespace, service) (rate(http_requests_total{service!=""}[1h])))
+          / sum by (namespace, service) (rate(http_requests_total{service!=""}[1h]))
+      - record: sre_kit:http_errors:ratio_rate6h
+        expr: |
+          (sum by (namespace, service) (rate(http_requests_total{service!="",code=~"5.."}[6h]))
+            or 0 * sum by (namespace, service) (rate(http_requests_total{service!=""}[6h])))
+          / sum by (namespace, service) (rate(http_requests_total{service!=""}[6h]))
+      - alert: SreKitErrorBudgetFastBurn
+        expr: |
+          sre_kit:http_errors:ratio_rate1h > (14.4 * 0.001)
+          and sre_kit:http_errors:ratio_rate5m > (14.4 * 0.001)
+        for: 2m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "{{ $labels.service }} is burning its error budget at 14.4x or more"
+          description: "5xx ratio over 1h and 5m is above 14.4x the 0.1% budget (now {{ $value | humanizePercentage }})."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md
+      - alert: SreKitErrorBudgetSlowBurn
+        expr: |
+          sre_kit:http_errors:ratio_rate6h > (6 * 0.001)
+          and sre_kit:http_errors:ratio_rate30m > (6 * 0.001)
+        for: 15m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.service }} is burning its error budget at 6x or more"
+          description: "5xx ratio over 6h and 30m is above 6x the 0.1% budget (now {{ $value | humanizePercentage }})."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md
+      - alert: SreKitHighErrorRatio
+        expr: sre_kit:http_errors:ratio_rate5m > 0.05
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "{{ $labels.service }} answers more than 5% of requests with 5xx"
+          description: "5xx ratio over 5m is {{ $value | humanizePercentage }}."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/errors.md
+
+  - name: sre-kit.latency
+    rules:
+      - record: sre_kit:http_slow:ratio_rate5m
+        expr: |
+          1 - sum by (namespace, service) (rate(http_request_duration_seconds_bucket{service!="",le="0.5"}[5m]))
+            / sum by (namespace, service) (rate(http_request_duration_seconds_count{service!=""}[5m]))
+      - record: sre_kit:http_slow:ratio_rate1h
+        expr: |
+          1 - sum by (namespace, service) (rate(http_request_duration_seconds_bucket{service!="",le="0.5"}[1h]))
+            / sum by (namespace, service) (rate(http_request_duration_seconds_count{service!=""}[1h]))
+      - alert: SreKitLatencyBudgetFastBurn
+        expr: |
+          sre_kit:http_slow:ratio_rate1h > (14.4 * 0.01)
+          and sre_kit:http_slow:ratio_rate5m > (14.4 * 0.01)
+        for: 2m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "{{ $labels.service }} is burning its latency budget at 14.4x or more"
+          description: "{{ $value | humanizePercentage }} of requests took longer than 0.5s (budget 1%)."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/latency.md
+      - alert: SreKitLatencyP99High
+        expr: |
+          histogram_quantile(0.99,
+            sum by (namespace, service, le) (rate(http_request_duration_seconds_bucket{service!=""}[5m]))) > 1
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.service }} p99 latency is above 1s"
+          description: "p99 over 5m is {{ $value | humanizeDuration }}."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/latency.md
+
+  - name: sre-kit.traffic
+    rules:
+      - alert: SreKitTrafficDrop
+        expr: |
+          sum by (namespace, service) (rate(http_requests_total{service!=""}[5m]))
+            < 0.2 * sum by (namespace, service) (rate(http_requests_total{service!=""}[1h] offset 5m))
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.service }} traffic fell below 20% of the previous hour"
+          description: "Request rate is {{ $value | humanize }}/s. Errors can look low simply because nobody is calling."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/traffic.md
+      - alert: SreKitRequestSeriesGone
+        expr: |
+          count by (namespace, service) (up{service!="", job!="blackbox"} == 1)
+            unless on (namespace, service) count by (namespace, service) (http_requests_total{service!=""})
+        for: 10m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.service }} is scraped but reports no request metrics"
+          description: "The target is up, but it exposes no http_requests_total series."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/traffic.md
+
+  - name: sre-kit.saturation
+    rules:
+      - alert: SreKitMemoryNearLimit
+        expr: |
+          label_replace(
+            max by (namespace, pod, container) (container_memory_working_set_bytes{container!="",container!="POD"})
+              / on (namespace, pod, container)
+            max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="memory"}),
+            "service", "$1", "container", "(.+)") > 0.9
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.pod }} uses more than 90% of its memory limit"
+          description: "Working set is {{ $value | humanizePercentage }} of the limit; an OOMKill is likely next."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
+      - alert: SreKitCPUNearLimit
+        expr: |
+          label_replace(
+            sum by (namespace, pod, container) (rate(container_cpu_usage_seconds_total{container!="",container!="POD"}[5m]))
+              / on (namespace, pod, container)
+            max by (namespace, pod, container) (kube_pod_container_resource_limits{resource="cpu"}),
+            "service", "$1", "container", "(.+)") > 0.9
+        for: 10m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.pod }} uses more than 90% of its CPU limit"
+          description: "CPU is {{ $value | humanizePercentage }} of the limit (it is being throttled)."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
+      - alert: SreKitOOMKilled
+        expr: |
+          label_replace(
+            (increase(kube_pod_container_status_restarts_total[15m]) > 0)
+              and on (namespace, pod, container)
+            (kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} == 1),
+            "service", "$1", "container", "(.+)")
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "{{ $labels.pod }} was OOMKilled"
+          description: "Container {{ $labels.container }} restarted after running out of memory in the last 15 minutes."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
+      - alert: SreKitCrashLooping
+        expr: |
+          label_replace(kube_pod_container_status_waiting_reason{reason="CrashLoopBackOff"} == 1,
+            "service", "$1", "container", "(.+)")
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "{{ $labels.pod }} is in CrashLoopBackOff"
+          description: "Container {{ $labels.container }} keeps exiting."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
+      - alert: SreKitPodNotReady
+        expr: |
+          label_replace(
+            (kube_pod_status_ready{condition="false"} == 1)
+              * on (namespace, pod) group_left (label_app_kubernetes_io_name) kube_pod_labels,
+            "service", "$1", "label_app_kubernetes_io_name", "(.+)")
+        for: 10m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.pod }} has been NotReady for 10 minutes"
+          description: "The pod is out of its Service's endpoints."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
+      - alert: SreKitConnectionPoolSaturated
+        expr: |
+          max by (namespace, service) (db_pool_in_use{service!=""} / db_pool_max{service!=""}) > 0.9
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.service }} has used more than 90% of its connection pool"
+          description: "Pool in use is {{ $value | humanizePercentage }}; requests will start waiting for connections."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
+      - alert: SreKitNodeNotReady
+        expr: kube_node_status_condition{condition="Ready",status="true"} == 0
+        for: 5m
+        labels:
+          service: (cluster)
+          severity: page
+        annotations:
+          summary: "Node {{ $labels.node }} is NotReady"
+          description: "The kubelet on {{ $labels.node }} is not reporting Ready."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
+      - alert: SreKitNodeDiskFilling
+        expr: |
+          1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs"}
+            / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs"} > 0.9
+        for: 10m
+        labels:
+          service: (cluster)
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.mountpoint }} on {{ $labels.instance }} is more than 90% full"
+          description: "Used space is {{ $value | humanizePercentage }}."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/saturation.md
+
+  - name: sre-kit.canary
+    rules:
+      - record: sre_kit:http_errors:ratio_rate5m_by_track
+        expr: |
+          (sum by (namespace, service, track) (rate(http_requests_total{service!="",track=~"canary|stable",code=~"5.."}[5m]))
+            or 0 * sum by (namespace, service, track) (rate(http_requests_total{service!="",track=~"canary|stable"}[5m])))
+          / sum by (namespace, service, track) (rate(http_requests_total{service!="",track=~"canary|stable"}[5m]))
+      - alert: SreKitCanaryErrors
+        expr: |
+          (sre_kit:http_errors:ratio_rate5m_by_track{track="canary"} > 0.01)
+            and on (namespace, service)
+          (sre_kit:http_errors:ratio_rate5m_by_track{track="canary"}
+            > on (namespace, service) group_left
+           3 * clamp_min(sre_kit:http_errors:ratio_rate5m_by_track{track="stable"}, 0.001))
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "{{ $labels.service }} canary fails at least 3x as often as stable"
+          description: "Canary 5xx ratio is {{ $value | humanizePercentage }}. Consider aborting the rollout."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/canary.md
+      - alert: SreKitCanaryLatency
+        expr: |
+          histogram_quantile(0.95, sum by (namespace, service, le) (rate(http_request_duration_seconds_bucket{service!="",track="canary"}[5m])))
+            > 2 * histogram_quantile(0.95, sum by (namespace, service, le) (rate(http_request_duration_seconds_bucket{service!="",track="stable"}[5m])))
+        for: 10m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.service }} canary p95 is more than twice stable's"
+          description: "Canary p95 is {{ $value | humanizeDuration }}."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/canary.md
+
+  - name: sre-kit.telemetry
+    rules:
+      - alert: SreKitServiceScrapeDown
+        expr: avg by (namespace, service) (up{service!="", job!="blackbox"}) == 0
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "Every scrape target of {{ $labels.service }} is down"
+          description: "Prometheus can't read the service's metrics, so its other alerts can't fire either."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/telemetry.md
+      - alert: SreKitExporterDown
+        expr: label_replace(up{service=""} == 0, "service", "$1", "job", "(.+)")
+        for: 10m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "Scrape job {{ $labels.job }} target {{ $labels.instance }} is down"
+          description: "Signals that depend on this exporter show Unknown until it is back."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/telemetry.md
+      - alert: SreKitCollectorLosingData
+        expr: |
+          label_replace(
+            sum by (job) (rate({__name__=~"otelcol_(receiver_refused|exporter_send_failed|processor_dropped)_(spans|metric_points|log_records)(_total)?"}[5m])) > 1,
+            "service", "$1", "job", "(.+)")
+        for: 10m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "OTel Collector ({{ $labels.job }}) refuses, drops or fails to export telemetry"
+          description: "{{ $value | humanize }} items/s are being lost."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/telemetry.md
+
+  - name: sre-kit.logs_traces
+    rules:
+      - alert: SreKitErrorLogSpike
+        expr: |
+          label_replace(
+            sum by (namespace, app) (rate(log_metric_counter_error_lines{app!=""}[5m])) > 0.2
+              and
+            sum by (namespace, app) (rate(log_metric_counter_error_lines{app!=""}[5m]))
+              > 3 * sum by (namespace, app) (rate(log_metric_counter_error_lines{app!=""}[1h] offset 5m)),
+            "service", "$1", "app", "(.+)")
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "{{ $labels.service }} writes more than 3x its usual error log lines"
+          description: "{{ $value | humanize }} error lines/s (counted by Fluent Bit)."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/logs_traces.md
+      - alert: SreKitFailedTraces
+        expr: |
+          label_replace(
+            sum by (service_name) (rate(traces_span_metrics_calls_total{status_code="STATUS_CODE_ERROR"}[5m]))
+              / sum by (service_name) (rate(traces_span_metrics_calls_total[5m])) > 0.05,
+            "service", "$1", "service_name", "(.+)")
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "More than 5% of {{ $labels.service }} spans end in an error"
+          description: "Error span ratio is {{ $value | humanizePercentage }} (from the trace collector's span metrics)."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/logs_traces.md
+
+  - name: sre-kit.probes
+    rules:
+      - alert: SreKitProbeFailing
+        expr: avg by (instance, service) (avg_over_time(probe_success[5m])) < 0.8
+        for: 2m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "Probe of {{ $labels.instance }} succeeds less than 80% of the time"
+          description: "Success over 5m is {{ $value | humanizePercentage }}."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md
+      - alert: SreKitProbeSlow
+        expr: max by (instance, service) (probe_duration_seconds) > 3
+        for: 10m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "Probe of {{ $labels.instance }} takes more than 3s"
+          description: "Probe duration is {{ $value | humanizeDuration }}."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md
+      - alert: SreKitTLSCertExpiresSoon
+        expr: min by (instance, service) (probe_ssl_earliest_cert_expiry - time()) / 86400 < 14
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "TLS certificate of {{ $labels.instance }} expires in under 14 days"
+          description: "{{ $value | humanize }} days left."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md
+      - alert: SreKitTLSCertExpiresVerySoon
+        expr: min by (instance, service) (probe_ssl_earliest_cert_expiry - time()) / 86400 < 3
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "TLS certificate of {{ $labels.instance }} expires in under 3 days"
+          description: "{{ $value | humanize }} days left."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/probes.md
+
+  - name: sre-kit.control_plane
+    rules:
+      - alert: SreKitArgoAppDegraded
+        expr: label_replace(argocd_app_info{health_status=~"Degraded|Missing"} == 1, "service", "$1", "name", "(.+)")
+        for: 5m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "Argo CD app {{ $labels.name }} is {{ $labels.health_status }}"
+          description: "The live state of {{ $labels.name }} is unhealthy. Argo CD auto-sync and self-heal stay on; fix the source in Git."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md
+      - alert: SreKitArgoAppOutOfSync
+        expr: label_replace(argocd_app_info{sync_status="OutOfSync"} == 1, "service", "$1", "name", "(.+)")
+        for: 30m
+        labels:
+          service: "{{ $labels.service }}"
+          severity: ticket
+        annotations:
+          summary: "Argo CD app {{ $labels.name }} has been OutOfSync for 30 minutes"
+          description: "Auto-sync should have reconciled it by now; a sync may be failing or blocked."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md
+      - alert: SreKitArgoSyncFailed
+        expr: |
+          label_replace(sum by (name) (increase(argocd_app_sync_total{phase=~"Error|Failed"}[15m])) > 0,
+            "service", "$1", "name", "(.+)")
+        labels:
+          service: "{{ $labels.service }}"
+          severity: page
+        annotations:
+          summary: "Argo CD sync of {{ $labels.name }} failed"
+          description: "{{ $value | humanize }} failed syncs in the last 15 minutes."
+          runbook_url: https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md

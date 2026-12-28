@@ -153,3 +153,70 @@ Each entry: what was chosen and why (usually: the simpler option).
     width. Measured in Chrome: the board's bottom edge is at 876 px with a selection and
     749 px without. Under 800 px the menu folds into a bar with a Menu button.
 
+
+## Phase 4: detection pack
+
+44. **One file per component in a shared directory.** Prometheus allows a wildcard only in
+    the last path element of `rule_files` and `scrape_config_files`, so `*/*.yaml` is
+    rejected. Each component mounts its single scrape or rule file with `subPath` into
+    `/etc/sre-kit/scrape.d/` or `rules.d/`, and Prometheus globs `*.yaml` there. The
+    scrape and rule ConfigMaps keep Kustomize's hashed names, so turning a component on
+    or off restarts Prometheus with the new set. The Loki, Tempo and collector configs keep
+    fixed names: their own pods read them.
+45. **Every component patch names its target** (`target: {kind: Deployment, name:
+    prometheus}`). A patch with no namespace does not match an object that sets one,
+    which omni-obs's Prometheus does.
+46. **The cAdvisor ClusterRoleBinding subject.** Kustomize rewrites a subject's namespace
+    only when the ServiceAccount has none of its own. omni-obs declares its accounts with
+    `namespace: omni-obs`, so the vendored copy in the omni-obs patch says `omni-obs`, and
+    the kit's copy keeps `default` for overlays that set a namespace (the lab does).
+47. **`sre-kit check` skips Kustomize patch files** listed under `patches`,
+    `patchesJson6902` or `patchesStrategicMerge` in a kustomization. A patch carries only
+    the fields it changes, so checking it as a full workload reported 50 false criticals
+    (no image, no limits, no probes). The full resources beside it are still checked.
+    This extends the checker; no existing test changed.
+48. **The kind node image is kind's default** for the installed kind version (v0.31.0
+    here). Pinning a node image that doesn't match the kind binary breaks `kind create`,
+    and the lab's workloads, which are pinned, are what `sre-kit check` covers.
+49. **`runbook_url` points to `governance/runbooks/sre-kit/<group>.md` in
+    omni-obs-platform on GitHub.** That is where patch 0002 puts the runbooks, so the
+    links work once it merges. The same files are in `deploy/detection-pack/runbooks/`.
+50. **Control plane is not proven in the lab.** The lab has no Argo CD. `lab break
+    control_plane` refuses with the reason, and `lab prove` reports it as skipped, so its
+    coverage never shows as proven. Argo CD in kind would add several hundred MiB on top
+    of the lab's 3 GiB, past the laptop budget.
+51. **The SLO assumptions.** The error-budget alerts assume a 99.9% availability SLO and
+    the latency alerts a 99% target (tool 1's defaults), with the standard 14.4x/6x
+    multi-window burn rates.
+52. **The lab uses its own kubeconfig.** `<state-dir>/lab/kubeconfig` is written by
+    `kind create`/`kind export kubeconfig --name sre-kit-lab`. Every `kubectl` call passes
+    `--kubeconfig` and `--context kind-sre-kit-lab`. The guard checks that:
+    - the file holds only that context;
+    - its server is on loopback;
+    - the cluster's only node is `sre-kit-lab-control-plane`.
+
+    So `KUBECONFIG` and the user's current context can never redirect a lab command. The
+    webhook token goes to `kubectl apply -f -` on stdin as a Secret manifest, never in
+    argv.
+53. **`lab restore` is the overlay itself.** Every break is a `kubectl set env` or
+    `scale` on the sample Deployments. Re-applying `overlays/lab` puts them back (apply
+    compares against the last applied state), and each break starts by applying it, so
+    breaks never stack. `lab prove` uses the same evaluation as the Detection dashboard
+    (`SignalEngine.evaluate` + `summarize`). It records a proof only when all of these hold:
+    - the tile was not firing and not Unknown before the break;
+    - it fired;
+    - it recovered after the restore.
+54. **omni-obs gets a vendored copy and a patch series, not a remote base.** The
+    components are copied into `kubernetes/components/sre-kit/` by patch 0002, so the
+    omni-obs repository builds on its own and Argo CD syncs from it alone. The
+    `thanos-query` job goes straight into omni-obs's `prometheus.yml` (patch 0001), so the
+    kit's `thanos-query-scrape` component isn't vendored (two jobs with one name are
+    refused). Patch 0001 also fixes `handler="/api/v1/query"` to `handler="query"`, the
+    label Thanos v0.34.1 really uses. Without that fix, `QueryLatencyP99High` stays dead
+    even with the job scraped. `omni-obs/verify.py` proves both on a temporary clone.
+55. **Rules that read `up` exclude the blackbox job.** The blackbox exporter's own `up`
+    carries the probed service's label, and its value says nothing about scraping that
+    service. The rules are otherwise job-agnostic, so they work in omni-obs, where the
+    sample service's `kubernetes-pods` job doesn't exist.
+56. **Fluent Bit's config is not validated offline** (there is no macOS binary). Loki,
+    Tempo, the collector and Prometheus are each checked with their own binary.

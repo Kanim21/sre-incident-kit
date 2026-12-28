@@ -1,0 +1,35 @@
+rule_files:
+  - ../sre-kit-alerts.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - {series: 'argocd_app_info{name="checkout",namespace="argocd",project="default",health_status="Degraded",sync_status="OutOfSync"}', values: '1x40'}
+      - {series: 'argocd_app_sync_total{name="checkout",namespace="argocd",project="default",phase="Failed"}', values: '0 0 1x38'}
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SreKitArgoAppDegraded
+        exp_alerts:
+          - exp_labels: {service: checkout, name: checkout, namespace: argocd, project: default, health_status: Degraded, sync_status: OutOfSync, severity: page}
+            exp_annotations: {"description": "The live state of checkout is unhealthy. Argo CD auto-sync and self-heal stay on; fix the source in Git.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md", "summary": "Argo CD app checkout is Degraded"}
+      - eval_time: 35m
+        alertname: SreKitArgoAppOutOfSync
+        exp_alerts:
+          - exp_labels: {service: checkout, name: checkout, namespace: argocd, project: default, health_status: Degraded, sync_status: OutOfSync, severity: ticket}
+            exp_annotations: {"description": "Auto-sync should have reconciled it by now; a sync may be failing or blocked.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md", "summary": "Argo CD app checkout has been OutOfSync for 30 minutes"}
+      - eval_time: 5m
+        alertname: SreKitArgoSyncFailed
+        exp_alerts:
+          - exp_labels: {service: checkout, name: checkout, severity: page}
+            exp_annotations: {"description": "1 failed syncs in the last 15 minutes.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/control_plane.md", "summary": "Argo CD sync of checkout failed"}
+      # OutOfSync is only a ticket once it has lasted 30 minutes (auto-sync usually fixes it first).
+      - {eval_time: 20m, alertname: SreKitArgoAppOutOfSync, exp_alerts: []}
+  # Healthy and Synced; syncs succeed.
+  - interval: 1m
+    input_series:
+      - {series: 'argocd_app_info{name="checkout",namespace="argocd",project="default",health_status="Healthy",sync_status="Synced"}', values: '1x40'}
+      - {series: 'argocd_app_sync_total{name="checkout",namespace="argocd",project="default",phase="Succeeded"}', values: '0 0 1x38'}
+    alert_rule_test:
+      - {eval_time: 35m, alertname: SreKitArgoAppDegraded, exp_alerts: []}
+      - {eval_time: 35m, alertname: SreKitArgoAppOutOfSync, exp_alerts: []}
+      - {eval_time: 35m, alertname: SreKitArgoSyncFailed, exp_alerts: []}

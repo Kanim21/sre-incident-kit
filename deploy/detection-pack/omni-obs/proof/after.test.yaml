@@ -1,0 +1,32 @@
+# Proof that, after the patches, the Thanos Query SLO alerts fire on real Thanos series.
+# Run: promtool test rules after.test.yaml
+rule_files:
+  - after/slo-burn-rates.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      # As Thanos Query v0.34.1 exposes them (pkg/extprom/http: code, handler, method),
+      # plus the job and instance labels the new thanos-query scrape job adds.
+      - series: 'http_requests_total{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="200"}'
+        values: '0+480x70'
+      - series: 'http_requests_total{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="500"}'
+        values: '0+120x70'
+      # every instant query takes about 8 s (p99 above the 5 s threshold)
+      - series: 'http_request_duration_seconds_bucket{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="200",le="5"}'
+        values: '0x70'
+      - series: 'http_request_duration_seconds_bucket{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="200",le="10"}'
+        values: '0+600x70'
+      - series: 'http_request_duration_seconds_bucket{job="thanos-query",instance="thanos-query:9090",handler="query",method="get",code="200",le="+Inf"}'
+        values: '0+600x70'
+    alert_rule_test:
+      - eval_time: 65m
+        alertname: QuerySuccessRateFastBurn
+        exp_alerts:
+          - exp_labels: {severity: page, slo: query-success-rate}
+            exp_annotations: {"description": "1h error rate 20% exceeds 14.4× the query-success-rate error budget (0.5%). See runbook: governance/runbooks/high-error-rate.md\n", "summary": "Thanos Query burning error budget at 14.4× (fast burn)"}
+      - eval_time: 65m
+        alertname: QueryLatencyP99High
+        exp_alerts:
+          - exp_labels: {severity: ticket, slo: query-latency-p99}
+            exp_annotations: {"description": "p99 instant-query latency is 9.95s, above the 5s target. Check /stores for degraded sidecars; a slow edge sidecar is the most common cause.\n", "summary": "Thanos Query p99 latency exceeds 5s SLO threshold"}

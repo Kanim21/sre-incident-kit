@@ -636,5 +636,110 @@ def changes_sync(
         console.print(f"synced {sync(store, collectors, until - timedelta(hours=hours), until)} change events")
 
 
+# ---------------------------------------------------------------------------
+# sre-kit lab: the kind cluster sre-kit-lab, and nothing else
+# ---------------------------------------------------------------------------
+
+lab_app = typer.Typer(help="The kind lab (cluster sre-kit-lab only; any other context is refused).",
+                      no_args_is_help=True)
+app.add_typer(lab_app, name="lab")
+LabContextOpt = Annotated[Optional[str], typer.Option(
+    "--context", help="Only kind-sre-kit-lab is accepted; the kit uses its own kubeconfig for it.")]
+
+
+def _lab(state: Path | None, context: str | None):
+    from sre_kit.lab import Lab
+
+    return Lab(state_dir(state), context=context, say=lambda m: console.print(esc(m), highlight=False))
+
+
+def _lab_call(fn) -> None:
+    from sre_kit.lab import LabError, LabRefused
+
+    try:
+        fn()
+    except LabRefused as e:
+        _die(f"refused: {e}")
+    except LabError as e:
+        _die(str(e), 1)
+
+
+@lab_app.command("up")
+def lab_up(state: StateOpt = None, context: LabContextOpt = None) -> None:
+    """Create the kind cluster sre-kit-lab, load the sample image and apply the lab overlay."""
+    from sre_kit.lab import lab_config_path, webhook_token_from_env
+
+    lab = _lab(state, context)
+    _lab_call(lambda: lab.up(webhook_token=webhook_token_from_env()))
+    console.print(f"lab is up. Open it with: sre-kit ui --config {lab_config_path()}   "
+                  "(or `sre-kit ui detection --config ...`). Prove it with: sre-kit lab prove")
+
+
+@lab_app.command("break")
+def lab_break(
+    signal: Annotated[str, typer.Argument(help="errors, latency, traffic, saturation, canary, telemetry, "
+                                               "logs_traces, probes")],
+    state: StateOpt = None, context: LabContextOpt = None,
+) -> None:
+    """Break one signal of the sample service. `sre-kit lab restore` (or another break) undoes it."""
+    lab = _lab(state, context)
+    out: list = []
+    _lab_call(lambda: out.append(lab.break_(signal)))
+    console.print(f"broke {esc(signal)}: {esc(out[0].how)}. Undo with: sre-kit lab restore")
+
+
+@lab_app.command("restore")
+def lab_restore(state: StateOpt = None, context: LabContextOpt = None) -> None:
+    """Re-apply the lab overlay, undoing every break."""
+    lab = _lab(state, context)
+    _lab_call(lab.restore)
+    console.print("restored the lab overlay")
+
+
+@lab_app.command("down")
+def lab_down(state: StateOpt = None, context: LabContextOpt = None) -> None:
+    """Delete the kind cluster sre-kit-lab (no other cluster is ever deleted)."""
+    lab = _lab(state, context)
+    _lab_call(lab.down)
+
+
+@lab_app.command("prove")
+def lab_prove(
+    signal: Annotated[Optional[list[str]], typer.Option("--signal", help="Prove only these (repeatable).")] = None,
+    fire_timeout: Annotated[int, typer.Option(help="Seconds to wait for a tile to fire.")] = 900,
+    recover_timeout: Annotated[int, typer.Option(help="Seconds to wait for it to recover.")] = 900,
+    state: StateOpt = None, context: LabContextOpt = None,
+) -> None:
+    """Break each signal in turn, check its Detection tile fires, restore, and record the proof."""
+    from sre_kit.lab import ENVIRONMENT, engine_tiles, lab_runtime, prove
+
+    lab = _lab(state, context)
+    results: list = []
+
+    def go() -> None:
+        rt = lab_runtime(state)
+        try:
+            def record(group: str, detail: dict) -> None:
+                rt.store.add_proof("detection", group, environment=ENVIRONMENT, detail=detail)
+            results.extend(prove(lab, engine_tiles(rt), record, signals=signal,
+                                 fire_timeout=fire_timeout, recover_timeout=recover_timeout))
+        finally:
+            rt.close()
+
+    _lab_call(go)
+    table = Table("signal", "result", "detail")
+    for r in results:
+        if r.ok:
+            table.add_row(r.signal, "[green]proven[/]",
+                          esc(f"fired after {r.detail['fired_after_s']}s ({r.detail['fired_with']}), "
+                              f"recovered after {r.detail['recovered_after_s']}s"))
+        else:
+            table.add_row(r.signal, "[dim]skipped[/]" if r.detail.get("skipped") else "[red]not proven[/]",
+                          esc(r.reason))
+    console.print(table)
+    if any(not r.ok and not r.detail.get("skipped") for r in results):
+        raise typer.Exit(1)
+
+
 if __name__ == "__main__":
     app()

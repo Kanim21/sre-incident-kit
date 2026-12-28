@@ -1,0 +1,30 @@
+rule_files:
+  - ../sre-kit-alerts.yaml
+evaluation_interval: 1m
+tests:
+  # 10 req/s for an hour, then 1 req/s: a drop. A second service is scraped but has no request series.
+  - interval: 1m
+    input_series:
+      - {series: 'http_requests_total{service="sample",namespace="lab",code="200"}', values: '0+600x60 36060+60x20'}
+      - {series: 'up{job="kubernetes-pods",service="quiet",namespace="lab",instance="10.0.0.9:8080"}', values: '1x80'}
+    alert_rule_test:
+      - eval_time: 75m
+        alertname: SreKitTrafficDrop
+        exp_alerts:
+          - exp_labels: {service: sample, namespace: lab, severity: ticket}
+            exp_annotations: {"description": "Request rate is 1/s. Errors can look low simply because nobody is calling.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/traffic.md", "summary": "sample traffic fell below 20% of the previous hour"}
+      - eval_time: 75m
+        alertname: SreKitRequestSeriesGone
+        exp_alerts:
+          - exp_labels: {service: quiet, namespace: lab, severity: ticket}
+            exp_annotations: {"description": "The target is up, but it exposes no http_requests_total series.", "runbook_url": "https://github.com/Kanim21/omni-obs-platform/blob/main/governance/runbooks/sre-kit/traffic.md", "summary": "quiet is scraped but reports no request metrics"}
+  # Healthy: steady traffic, and the scraped service reports requests. A service that is
+  # only probed (blackbox) has no request metrics to lose.
+  - interval: 1m
+    input_series:
+      - {series: 'up{job="blackbox",service="probed-only",instance="http://probed-only.lab.svc/"}', values: '1x80'}
+      - {series: 'http_requests_total{service="sample",namespace="lab",code="200"}', values: '0+600x80'}
+      - {series: 'up{job="kubernetes-pods",service="sample",namespace="lab",instance="10.0.0.8:8080"}', values: '1x80'}
+    alert_rule_test:
+      - {eval_time: 75m, alertname: SreKitTrafficDrop, exp_alerts: []}
+      - {eval_time: 75m, alertname: SreKitRequestSeriesGone, exp_alerts: []}

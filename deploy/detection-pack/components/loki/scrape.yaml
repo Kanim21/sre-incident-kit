@@ -1,0 +1,21 @@
+scrape_configs:
+  - job_name: fluent-bit
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          own_namespace: true
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name, __meta_kubernetes_pod_container_port_number]
+        regex: fluent-bit;2021
+        action: keep
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: log_metric_counter_error_lines
+        action: keep
+  - job_name: loki
+    static_configs:
+      - targets: ['loki:3100']
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: loki_distributor_lines_received_total|loki_ingester_streams_created_total|loki_request_duration_seconds_count
+        action: keep

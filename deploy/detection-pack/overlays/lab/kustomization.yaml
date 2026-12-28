@@ -1,0 +1,24 @@
+# The kind lab (`sre-kit lab up`): the pack's Prometheus with every component that makes
+# sense without Thanos or Argo CD. Prometheus, Loki, Tempo and Alertmanager get NodePorts
+# that kind/cluster.yaml maps to 127.0.0.1 on this machine.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sre-kit-lab
+resources:
+  - namespace.yaml
+  - ../../base
+components:
+  - ../../components/sample-service
+  - ../../components/kube-state-metrics
+  - ../../components/node-exporter
+  - ../../components/cadvisor
+  - ../../components/blackbox
+  - ../../components/alertmanager
+  - ../../components/loki
+  - ../../components/tempo
+  - ../../components/alert-rules
+  # Not in the lab (no Thanos or Argo CD there); turn them on where those run:
+  # - ../../components/thanos-query-scrape
+  # - ../../components/argocd-metrics
+patches:
+  - path: nodeports.yaml

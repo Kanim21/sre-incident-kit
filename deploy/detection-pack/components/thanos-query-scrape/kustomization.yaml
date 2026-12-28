@@ -1,0 +1,14 @@
+# Scrapes Thanos Query (Deployment/Service thanos-query, http port 9090) as job="thanos-query".
+# This is the job omni-obs's query-success-rate and query-latency-p99 rules select on.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+configMapGenerator:
+  - name: sre-kit-scrape-thanos-query-scrape
+    files:
+      - thanos-query-scrape.yaml=scrape.yaml
+patches:
+  - path: mount.yaml
+    # target, so it also matches a Prometheus whose manifest sets a namespace
+    target:
+      kind: Deployment
+      name: prometheus
