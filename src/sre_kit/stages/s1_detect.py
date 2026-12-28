@@ -28,8 +28,9 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from sre_kit.adapters.changes import ChangeStore
+from sre_kit.adapters.logs import LogsBackend, TracesBackend
 from sre_kit.adapters.prometheus import MetricsSource
-from sre_kit.config import DEFAULT_BURN_RULES, BurnRateRule, Config
+from sre_kit.config import NAME_RE, DEFAULT_BURN_RULES, BurnRateRule, Config
 from sre_kit.llm import LLMClient
 from sre_kit.models import EvidenceBundle, Incident, Severity, utcnow
 from sre_kit.stages.s2_triage import TriageConfig, failed_bundle, triage
@@ -142,14 +143,24 @@ def alert_fingerprint(alert: AlertmanagerAlert, labels: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(labels, sort_keys=True).encode()).hexdigest()[:16]
 
 
+#: service names accepted from alert labels (anything else becomes Unmapped)
+SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+
+
 def _incident(alert: AlertmanagerAlert, hook: AlertmanagerWebhook, config: Config) -> Incident:
     labels = {**hook.commonLabels, **alert.labels}
     annotations = {**hook.commonAnnotations, **alert.annotations}
     mapping = config.alert_mapping
     rules = mapping.burn_rate_rules
     service = mapping.service_for(labels)
+    # labels are untrusted and the service/namespace end up inside PromQL: only plain names pass
+    if service is not None and not SAFE_NAME.match(service):
+        service = None
     unmapped = service is None
     service = service or UNMAPPED
+    namespace = labels.get("namespace")
+    if not namespace or not NAME_RE.match(namespace):
+        namespace = config.namespace_for(service)
     fingerprint = alert_fingerprint(alert, labels)
     burn = parse_burn_rate(labels, annotations, rules)
     computed = computed_severity(burn, rules)
@@ -159,7 +170,7 @@ def _incident(alert: AlertmanagerAlert, hook: AlertmanagerWebhook, config: Confi
     return Incident(
         id=f"{base_id}-{fingerprint[:6]}" if unmapped else base_id,
         service=service,
-        namespace=labels.get("namespace") or config.namespace_for(service),
+        namespace=namespace,
         alertname=labels.get("alertname", "unknown"),
         severity=severity,
         computed_severity=computed,
@@ -323,6 +334,8 @@ def triage_incident(
     cfg: TriageConfig | None = None,
     config: Config | None = None,
     actor: str | None = None,
+    logs: LogsBackend | None = None,
+    traces: TracesBackend | None = None,
 ) -> EvidenceBundle | None:
     """Triage a saved incident and append a new immutable evidence bundle.
 
@@ -339,7 +352,11 @@ def triage_incident(
         return None
     cfg = cfg or TriageConfig()
     try:
-        bundle = triage(inc, metrics, changes, llm=None, cfg=cfg)
+        svc = config.service(inc.service)
+        bundle = triage(inc, metrics, changes, llm=None, cfg=cfg, logs=logs, traces=traces,
+                        log_selector_template=svc.log_selector if svc else None,
+                        trace_service=svc.trace_service if svc else None,
+                        slow_ms=(svc.latency_threshold_seconds if svc else 0.5) * 1000)
     except Exception as exc:  # noqa: BLE001 - the incident must survive any triage failure
         bundle = failed_bundle(inc, cfg, f"triage failed: {type(exc).__name__}: {exc}")
     saved = store.save_evidence(bundle)

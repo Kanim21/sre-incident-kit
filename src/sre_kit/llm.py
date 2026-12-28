@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from sre_kit.redact import redact
 from sre_kit.models import Analysis, EvidenceBundle, FailureClass
 
 SYSTEM_PROMPT = """You are an SRE incident triage assistant.
@@ -185,7 +186,7 @@ class LLMClient:
     def analyze(self, bundle: EvidenceBundle) -> Analysis:
         """Ask the LLM to summarize/rank the evidence; fall back deterministically on any problem."""
         try:
-            raw = self._chat(SYSTEM_PROMPT, json.dumps(bundle.llm_view(), indent=2), json_mode=True)
+            raw = self._chat(SYSTEM_PROMPT, redact(json.dumps(bundle.llm_view(), indent=2)), json_mode=True)
             return self._validate(bundle, raw)
         except LLMError as exc:
             return deterministic_analysis(bundle, note=f"LLM unavailable ({self.config.model}): {exc}")
@@ -239,7 +240,7 @@ class LLMClient:
         view["analysis"] = bundle.analysis.model_dump(mode="json") if bundle.analysis else None
         view["mitigations"] = [m.model_dump(mode="json") for m in bundle.mitigations]
         try:
-            text = self._chat(SUMMARY_PROMPT, json.dumps(view, indent=2), json_mode=False).strip()
+            text = self._chat(SUMMARY_PROMPT, redact(json.dumps(view, indent=2)), json_mode=False).strip()
         except LLMError:
             return None
         return text or None

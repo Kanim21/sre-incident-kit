@@ -111,11 +111,33 @@ class ScaleLimits(_Model):
     max_replicas: int = Field(default=20, ge=1)
 
 
+class Threshold(_Model):
+    """Override for a signal check's thresholds (``warn`` = Warning, ``fire`` = Firing)."""
+
+    warn: float | None = None
+    fire: float | None = None
+
+
 class ServiceConfig(_Model):
     """One service: where it runs, what may be rolled back, and how to query it."""
 
     namespace: str = "default"
     slo_target: float = Field(default=0.999, gt=0, lt=1)
+    #: PromQL label matchers that select this service's HTTP series; default ``service="<name>"``
+    selector: str | None = None
+    #: requests slower than this are "slow" for the latency SLI; must be a histogram bucket boundary
+    latency_threshold_seconds: float = Field(default=0.5, gt=0)
+    latency_slo_target: float = Field(default=0.99, gt=0, lt=1)
+    #: blackbox probe targets (the ``instance`` label), e.g. https://shop.example.com/healthz
+    probe_targets: list[str] = Field(default_factory=list)
+    #: LogQL stream selector; default ``{namespace="<ns>", app="<name>"}``
+    log_selector: str | None = None
+    #: service.name in traces; default the service name
+    trace_service: str | None = None
+    #: canary checks run when Argo Rollouts are listed, or when this is true
+    canary: bool | None = None
+    #: per-check threshold overrides, keyed by check id (``errors.http_5xx``)
+    thresholds: dict[str, Threshold] = Field(default_factory=dict)
     argocd_apps: list[str] = Field(default_factory=list)
     deployments: list[str] = Field(default_factory=list)
     #: Argo Rollouts objects that may be aborted
@@ -130,6 +152,14 @@ class ServiceConfig(_Model):
     def _ns(cls, v: str) -> str:
         if not NAME_RE.match(v):
             raise ValueError(f"invalid namespace {v!r}")
+        return v
+
+    @field_validator("probe_targets")
+    @classmethod
+    def _targets(cls, v: list[str]) -> list[str]:
+        for t in v:
+            if "`" in t or not t.strip():
+                raise ValueError(f"invalid probe target {t!r}")
         return v
 
     @field_validator("argocd_apps", "deployments", "rollouts")
@@ -165,6 +195,28 @@ class PollConfig(_Model):
     open_incidents: bool = False  # open an incident when a polled signal fires and none is open
 
 
+class SignalSettings(_Model):
+    """Detection signal behaviour shared by every service."""
+
+    #: check ids to turn off (shown as "Not configured (turned off)"), e.g. ``telemetry.otel_logs``
+    disabled: list[str] = Field(default_factory=list)
+    stale_after_seconds: int = Field(default=300, ge=30)
+    trend_minutes: int = Field(default=30, ge=5, le=360)
+    step_seconds: int = Field(default=60, ge=10)
+    argocd_out_of_sync_grace_seconds: int = Field(default=300, ge=0)
+    argocd_degraded_grace_seconds: int = Field(default=120, ge=0)
+    tls_ticket_days: float = Field(default=14, gt=0)
+    tls_page_days: float = Field(default=3, gt=0)
+    #: global threshold overrides by check id; per-service overrides win
+    thresholds: dict[str, Threshold] = Field(default_factory=dict)
+
+
+class TempoEndpoint(Endpoint):
+    """Tempo; ``trace_url`` builds a link to one trace (``${trace_id}`` is substituted)."""
+
+    trace_url: str | None = None
+
+
 class ServerConfig(_Model):
     """Dashboard and webhook protection."""
 
@@ -188,6 +240,9 @@ class Config(_Model):
     prometheus: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_PROMETHEUS_TOKEN"))
     argocd: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_ARGOCD_TOKEN"))
     grafana: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_GRAFANA_TOKEN"))
+    loki: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_LOKI_TOKEN"))
+    tempo: TempoEndpoint = Field(default_factory=lambda: TempoEndpoint(token_env="SRE_KIT_TEMPO_TOKEN"))
+    signals: SignalSettings = Field(default_factory=SignalSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     alert_mapping: AlertMappingConfig = Field(default_factory=AlertMappingConfig)
     services: dict[str, ServiceConfig] = Field(default_factory=dict)
@@ -228,6 +283,8 @@ _ENV_OVERRIDES = {
     "SRE_KIT_PROMETHEUS_URL": ("prometheus", "url"),
     "SRE_KIT_ARGOCD_URL": ("argocd", "url"),
     "SRE_KIT_GRAFANA_URL": ("grafana", "url"),
+    "SRE_KIT_LOKI_URL": ("loki", "url"),
+    "SRE_KIT_TEMPO_URL": ("tempo", "url"),
     "SRE_KIT_LLM_BASE_URL": ("llm", "base_url"),
     "SRE_KIT_LLM_MODEL": ("llm", "model"),
     "SRE_KIT_LLM_TIMEOUT": ("llm", "timeout_seconds"),

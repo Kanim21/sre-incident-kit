@@ -146,3 +146,72 @@ def covering_range(start: datetime, end: datetime, pad_minutes: int = 1) -> tupl
     """Pad a time range slightly so window edges have samples."""
     pad = timedelta(minutes=pad_minutes)
     return start - pad, end + pad
+
+
+class QueryError(RuntimeError):
+    """A read-only query failed; the message explains it in plain words."""
+
+
+def explain_http_error(name: str, url: str, exc: Exception, token_env: str | None = None) -> str:
+    """Plain-words reason for a failed HTTP call to an integration (never includes the token)."""
+    if isinstance(exc, httpx.TimeoutException):
+        return f"{name} at {url} did not answer in time (timeout). Is it overloaded, or is the URL wrong?"
+    if isinstance(exc, httpx.ConnectError):
+        return f"could not connect to {name} at {url}. Is the URL right and reachable from this machine?"
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code in (401, 403):
+            where = f" Check that ${token_env} is set and valid." if token_env else ""
+            return f"{name} rejected the request ({code} {'unauthorized' if code == 401 else 'forbidden'}).{where}"
+        if code == 404:
+            return f"{name} at {url} returned 404: the URL may point at the wrong service or path."
+        return f"{name} returned HTTP {code}: it is up but failing."
+    if isinstance(exc, (ValueError, KeyError, TypeError)):
+        return f"{name} sent a reply this tool could not read (not the expected JSON): {exc}"
+    if isinstance(exc, httpx.HTTPError):
+        return f"{name} request failed: {exc.__class__.__name__}"
+    return f"{name}: {exc}"
+
+
+class PromClient:
+    """Minimal read-only Prometheus/Thanos HTTP API client."""
+
+    def __init__(self, base_url: str, *, token: str | None = None, token_env: str | None = None,
+                 timeout: float = 10.0, client: httpx.Client | None = None) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.token_env = token_env
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        self.client = client or httpx.Client(timeout=timeout, headers=headers)
+
+    def _get(self, path: str, params: dict[str, object] | None = None) -> object:
+        try:
+            resp = self.client.get(f"{self.base_url}{path}", params=params)
+            if resp.status_code == 400 or resp.status_code == 422:
+                body = resp.json()
+                raise QueryError(f"Prometheus refused the query: {body.get('error', 'bad request')}")
+            resp.raise_for_status()
+            body = resp.json()
+            if not isinstance(body, dict) or body.get("status") != "success":
+                raise ValueError(f"status {body.get('status') if isinstance(body, dict) else body!r}")
+            return body.get("data")
+        except QueryError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - every failure becomes a plain-words reason
+            raise QueryError(explain_http_error("Prometheus", self.base_url, exc, self.token_env)) from exc
+
+    def buildinfo(self) -> dict[str, object]:
+        data = self._get("/api/v1/status/buildinfo")
+        return data if isinstance(data, dict) else {}
+
+    def range(self, promql: str, start: datetime, end: datetime, step: int) -> list[list[tuple[float, float]]]:
+        """Every series of a range query as ``[(unix_ts, value), ...]`` lists."""
+        data = self._get("/api/v1/query_range",
+                         {"query": promql, "start": start.timestamp(), "end": end.timestamp(), "step": step})
+        try:
+            result = data["result"]  # type: ignore[index]
+            return [[(float(ts), float(v)) for ts, v in series["values"]] for series in result]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise QueryError(explain_http_error("Prometheus", self.base_url, ValueError(str(exc)))) from exc
+
+    def close(self) -> None:
+        self.client.close()

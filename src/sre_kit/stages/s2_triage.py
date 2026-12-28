@@ -39,6 +39,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from sre_kit.adapters.changes import ChangeStore
+from sre_kit.adapters.logs import (
+    LogsBackend,
+    TracesBackend,
+    collect_log_evidence,
+    collect_trace_evidence,
+    log_selector,
+)
 from sre_kit.adapters.prometheus import MetricsSource, covering_range
 from sre_kit.llm import LLMClient, deterministic_analysis
 from sre_kit.models import (
@@ -382,8 +389,17 @@ def triage(
     *,
     llm: LLMClient | None = None,
     cfg: TriageConfig | None = None,
+    logs: LogsBackend | None = None,
+    traces: TracesBackend | None = None,
+    log_selector_template: str | None = None,
+    trace_service: str | None = None,
+    slow_ms: float = 500.0,
 ) -> EvidenceBundle:
     """Assemble the evidence bundle for an incident and attach an analysis.
+
+    ``logs`` and ``traces`` are optional read-only backends: error-log counts by
+    pattern and slow/failed trace links are added as evidence (redacted). They are
+    context for a person and never change the ranking.
 
     If the metrics source fails, every check is reported unknown with the reason and
     ``triage_error`` is set; change events are still listed so a person can see them.
@@ -427,6 +443,10 @@ def triage(
         later_changes=later,
         measurements=measure(frame, windows, signals).model_copy(update={"onset_at": onset}),
         triage_error=triage_error,
+        logs=(collect_log_evidence(logs, log_selector(log_selector_template, incident.service, incident.namespace),
+                                   windows) if logs else None),
+        traces=(collect_trace_evidence(traces, trace_service or incident.service, windows, slow_ms=slow_ms)
+                if traces else None),
     )
     bundle.analysis = llm.analyze(bundle) if llm else deterministic_analysis(bundle)
     return bundle

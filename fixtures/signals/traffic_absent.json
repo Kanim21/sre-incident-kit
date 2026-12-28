@@ -1,0 +1,55 @@
+{
+ "description": "The service reports no request series at all: absent() fires; ratios are Unknown, not healthy.",
+ "config": {
+  "services": {
+   "checkout": {
+    "namespace": "shop",
+    "rollouts": [
+     "checkout"
+    ],
+    "probe_targets": [
+     "https://shop.example.com/healthz"
+    ]
+   }
+  }
+ },
+ "values": {
+  "saturation.cpu.v": 0.3,
+  "saturation.cpu.rps_now": 100,
+  "saturation.cpu.rps_base": 100,
+  "saturation.memory.v": 0.5,
+  "saturation.memory.rps_now": 100,
+  "saturation.memory.rps_base": 100,
+  "saturation.oomkills": 0,
+  "saturation.crashloop": 0,
+  "saturation.not_ready": 0,
+  "saturation.nodes_not_ready": 0,
+  "saturation.disk_space": 0.4,
+  "saturation.disk_io": 0.1,
+  "canary.error_ratio.canary": 0.001,
+  "canary.error_ratio.stable": 0.001,
+  "canary.p95_ratio.canary": 0.12,
+  "canary.p95_ratio.stable": 0.12,
+  "canary.p99_ratio.canary": 0.3,
+  "canary.p99_ratio.stable": 0.3,
+  "telemetry.scrape_down": 0,
+  "telemetry.otel_metrics": 0,
+  "telemetry.otel_logs": 0,
+  "telemetry.otel_traces": 0,
+  "probes.success": 1,
+  "probes.latency": 0.2,
+  "probes.tls_expiry": 60,
+  "traffic.absent": 1
+ },
+ "expect": {
+  "traffic.absent": "firing",
+  "traffic.drop": "unknown",
+  "errors.http_5xx": "unknown",
+  "latency.p95": "unknown"
+ },
+ "expect_groups": {
+  "traffic": "firing",
+  "errors": "unknown",
+  "latency": "unknown"
+ }
+}

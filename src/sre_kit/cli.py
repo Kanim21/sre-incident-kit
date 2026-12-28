@@ -95,7 +95,7 @@ def _ensure_triaged(rt: Runtime, rec: IncidentRecord, cfg: TriageConfig | None =
     bundle = rt.store.latest_evidence(rec.id)
     if bundle is None:
         console.print("[dim]no evidence yet; running triage first[/]")
-        triage_incident(rt.store, rec.id, rt.metrics(), rt.changes(), llm=rt.llm(), cfg=cfg, config=rt.config)
+        rt.triage(rec.id, cfg=cfg, actor="cli")
         bundle = rt.store.latest_evidence(rec.id)
     if bundle is None:
         _die(f"{rec.id}: triage produced no evidence ({rec.triage_error or 'see the timeline'})")
@@ -210,8 +210,7 @@ def detect(
         if not rt.metrics_configured:
             console.print("[yellow]Prometheus is not configured: incidents are saved, triage will show Unknown[/]")
         for inc in actionable(result.created):
-            bundle = triage_incident(rt.store, inc.id, rt.metrics(), rt.changes(), llm=rt.llm(),
-                                     cfg=TriageConfig(context_minutes=context_minutes), config=rt.config)
+            bundle = rt.triage(inc.id, cfg=TriageConfig(context_minutes=context_minutes), actor="cli")
             rec = rt.store.get_incident(inc.id)
             if bundle is None or rec.triage_status == "incomplete":
                 console.print(f"[yellow]Triage incomplete[/] for {esc(inc.id)}: {esc(rec.triage_error or '')} "
@@ -245,8 +244,7 @@ def triage(
                 (rt.store.get_alert(incidents[0].fingerprint or "") or _die("alert not saved")).incident_id)  # type: ignore[union-attr]
         else:
             rec = _resolve_incident(rt, incident)
-        bundle = triage_incident(rt.store, rec.id, rt.metrics(), rt.changes(), llm=rt.llm(),
-                                 cfg=TriageConfig(context_minutes=context_minutes), config=rt.config, actor="cli")
+        bundle = rt.triage(rec.id, cfg=TriageConfig(context_minutes=context_minutes), actor="cli")
         if bundle is None:
             _die(f"{rec.id}: triage incomplete: {rt.store.get_incident(rec.id).triage_error}", 1)
         assert bundle is not None
@@ -331,7 +329,9 @@ def postmortem(
         llm = rt.llm() if llm_summary else None
         path = write_postmortem(bundle, out, llm=llm, adr_dir=adr_dir, adr_number=adr_number,
                                 slo_target=svc.slo_target if svc else 0.999)
-        console.print(f"[green]postmortem written:[/] {esc(str(path))}")
+        version = rt.store.save_postmortem(rec.id, path.read_text(), title=f"Postmortem: {rec.id}",
+                                           incident_id=rec.id, author="cli")
+        console.print(f"[green]postmortem written:[/] {esc(str(path))} (saved as version {version} in the store)")
 
 
 @app.command()
@@ -370,12 +370,31 @@ def check(
 def gameday(
     scenario: Annotated[Optional[list[str]], typer.Option("--scenario", help="Run only these scenario keys.")] = None,
     use_llm: Annotated[bool, typer.Option("--llm", help="Also run the LLM analysis (ranking stays deterministic).")] = False,
+    state_dir_: StateOpt = None,
+    record: Annotated[bool, typer.Option("--record/--no-record", help="Save results for the Verification scorecard.")] = True,
 ) -> None:
     """Stage 6: replay synthetic failures through Stages 1-3 and print a scorecard."""
+    import time
+    import uuid
+
+    started = time.monotonic()
     try:
         results = run_gameday(scenario, llm=LLMClient() if use_llm else None)
     except ValueError as exc:
         _die(str(exc))
+    if record:
+        from sre_kit.store import IncidentStore
+
+        per = (time.monotonic() - started) * 1000 / max(1, len(results))
+        batch = f"cli-{utcnow():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+        with IncidentStore(state_dir(state_dir_) / "incidents.db") as store:
+            for r in results:
+                store.save_gameday_run(batch, r.scenario.key, category=r.scenario.group, mode="replay",
+                                       passed=r.passed, duration_ms=per,
+                                       data={"expected": r.scenario.expected_culprit, "likely_change": r.ranked_first,
+                                             "class": r.failure_class.value if r.failure_class else None,
+                                             "command": r.command, "errors": r.errors,
+                                             "stages": {"detect": r.s1_ok, "triage": r.s2_ok, "mitigate": r.s3_ok}})
     table = Table(title="GameDay scorecard (logic replay on synthetic data, not a live lab)")
     for col in ("scenario", "expected", "likely change", "class", "S1 detect", "S2 triage", "S3 rollback", "result"):
         table.add_column(col)
@@ -399,8 +418,9 @@ def serve(
     port: Annotated[int, typer.Option()] = 8080,
     demo: DemoOpt = False,
     no_llm: NoLLMOpt = False,
+    poll: Annotated[bool, typer.Option("--poll/--no-poll", help="Also poll every signal on poll.interval_seconds.")] = True,
 ) -> None:
-    """Run the Alertmanager webhook receiver (POST /webhook/alertmanager).
+    """Run the Alertmanager webhook receiver (POST /webhook/alertmanager, POST /webhook/argocd).
 
     Refuses to listen beyond localhost unless a webhook token is set.
     """
@@ -420,7 +440,108 @@ def serve(
         os.environ["SRE_KIT_DEMO"] = "1"
     if no_llm:
         os.environ["SRE_KIT_NO_LLM"] = "1"
-    uvicorn.run("sre_kit.api:app", host=host, port=port)
+    poller = None
+    if poll:
+        from sre_kit.poller import Poller
+
+        with _runtime(demo, None) as rt:
+            interval = rt.config.poll.interval_seconds
+            enabled = rt.config.poll.enabled
+        if enabled:
+            poller = Poller(lambda: Runtime.open(demo=demo, no_llm=no_llm), interval)
+            poller.start()
+            console.print(f"polling signals every {interval}s")
+    try:
+        uvicorn.run("sre_kit.api:app", host=host, port=port)
+    finally:
+        if poller:
+            poller.stop()
+
+
+_STATE_STYLE = {"firing": "bold red", "warning": "yellow", "healthy": "green", "unknown": "magenta",
+                "not_configured": "dim"}
+_STATE_ICON = {"firing": "✖", "warning": "▲", "healthy": "✔", "unknown": "?", "not_configured": "–"}
+
+
+def _state(state: str) -> str:
+    from sre_kit.signals import STATE_TEXT
+
+    return f"[{_STATE_STYLE[state]}]{_STATE_ICON[state]} {STATE_TEXT[state]}[/]"
+
+
+@app.command()
+def signals(
+    demo: DemoOpt = False,
+    state_dir_: StateOpt = None,
+    config: ConfigOpt = None,
+    show_all: Annotated[bool, typer.Option("--all", help="Show every check, not just each group's worst.")] = False,
+    group: Annotated[Optional[str], typer.Option("--group", help="Only this group (e.g. latency).")] = None,
+    as_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
+    watch: Annotated[Optional[int], typer.Option("--watch", min=10, help="Re-evaluate every N seconds.")] = None,
+    fire: Annotated[Optional[str], typer.Option("--fire", help="Demo only: make a group fire.")] = None,
+    recover: Annotated[Optional[str], typer.Option("--recover", help="Demo only: make a group recover.")] = None,
+) -> None:
+    """Evaluate the nine detection signal groups once (or keep watching). Unknown is never shown as healthy."""
+    import time
+
+    from sre_kit.signals import GROUPS, STATE_RANK, summarize
+
+    titles = dict(GROUPS)
+    if group and group not in titles:
+        _die(f"unknown group {group!r}; one of: {', '.join(titles)}")
+    with _runtime(demo, state_dir_, config) as rt:
+        if fire or recover:
+            if not rt.demo:
+                _die("--fire and --recover only work with --demo")
+            try:
+                if fire:
+                    rt.signal_engine().demo_source.set_group(fire, "firing")  # type: ignore[union-attr]
+                if recover:
+                    rt.signal_engine().demo_source.set_group(recover, "healthy")  # type: ignore[union-attr]
+            except ValueError as exc:
+                _die(str(exc))
+        while True:
+            results = rt.signal_engine().evaluate(groups={group} if group else None)
+            rt.store.save_readings(results)
+            if as_json:
+                print(json.dumps([r.model_dump(mode="json") for r in results], indent=2))
+            else:
+                table = Table(title=f"Detection signals at {utcnow():%H:%M:%S}Z")
+                for col in ("group", "state", "service", "check", "value", "threshold", "age", "reason"):
+                    table.add_column(col)
+                for g in summarize(results):
+                    rows = sorted(g.checks, key=lambda r: (-STATE_RANK[r.state], r.check)) if show_all else [g.worst]
+                    for i, r in enumerate(rows):
+                        if r is None:
+                            continue
+                        age = f"{r.data_age_seconds:.0f}s" if r.data_age_seconds is not None else "-"
+                        table.add_row(titles[g.group] if i == 0 else "", _state(r.state), esc(r.service), r.check,
+                                      esc(r.value_text()), esc(r.threshold_text()), age, esc(r.reason))
+                console.print(table)
+            if not watch:
+                break
+            time.sleep(watch)
+
+
+@app.command()
+def doctor(
+    config: ConfigOpt = None,
+    no_queries: Annotated[bool, typer.Option("--no-queries", help="Skip running each signal query.")] = False,
+) -> None:
+    """Check the config, test each connection read-only and run each query once. Exits 1 on a failure."""
+    from sre_kit.doctor import run_doctor
+
+    items = run_doctor(config, queries=not no_queries)
+    style = {"ok": "[green]✔ ok[/]", "warn": "[yellow]▲ warn[/]", "fail": "[bold red]✖ fail[/]", "skip": "[dim]– skip[/]"}
+    table = Table(title="sre-kit doctor")
+    for col in ("area", "item", "result", "detail"):
+        table.add_column(col)
+    for it in items:
+        table.add_row(it.area, esc(it.name), style[it.status], esc(it.detail))
+    console.print(table)
+    fails = sum(i.status == "fail" for i in items)
+    console.print(f"{fails} problem(s) to fix, {sum(i.status == 'warn' for i in items)} warning(s)")
+    raise typer.Exit(1 if fails else 0)
 
 
 @changes_app.command("import")

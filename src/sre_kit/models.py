@@ -197,6 +197,49 @@ class Measurements(BaseModel):
     notes: list[str] = Field(default_factory=list)
 
 
+class LogPattern(BaseModel):
+    """Error-log lines grouped by pattern (already redacted)."""
+
+    pattern: str
+    count: int
+    baseline_count: int = 0
+    example: str = ""
+
+
+class LogEvidence(BaseModel):
+    """Error-log counts by pattern in the incident window against the baseline."""
+
+    state: SignalState = "unknown"
+    backend: str = "loki"
+    query: str = ""
+    reason: str = ""
+    total: int = 0
+    baseline_total: int = 0
+    truncated: bool = False
+    patterns: list[LogPattern] = Field(default_factory=list)
+
+
+class TraceRef(BaseModel):
+    """One slow or failed trace, with a link to open it."""
+
+    trace_id: str
+    root: str = ""
+    duration_ms: float | None = None
+    started_at: AwareDatetime | None = None
+    kind: Literal["error", "slow"] = "error"
+    url: str | None = None
+
+
+class TraceEvidence(BaseModel):
+    """Slow or failed traces found in the incident window."""
+
+    state: SignalState = "unknown"
+    backend: str = "tempo"
+    query: str = ""
+    reason: str = ""
+    traces: list[TraceRef] = Field(default_factory=list)
+
+
 class EvidenceBundle(BaseModel):
     """Everything known about an incident, saved as JSON between stages."""
 
@@ -216,6 +259,9 @@ class EvidenceBundle(BaseModel):
     later_changes: list[ChangeEvent] = Field(default_factory=list)
     measurements: Measurements = Field(default_factory=Measurements)
     triage_error: str | None = None
+    #: error logs by pattern and slow/failed traces (None = backend not configured)
+    logs: LogEvidence | None = None
+    traces: TraceEvidence | None = None
     #: set when the store saved it
     evidence_id: int | None = None
 
@@ -275,6 +321,14 @@ class EvidenceBundle(BaseModel):
                     "matched_class": c.matched_class.value if c.matched_class else None,
                 }
                 for c in self.candidates[:max_candidates]
+            ],
+            "error_log_patterns": [
+                {"pattern": p.pattern, "count": p.count, "baseline_count": p.baseline_count}
+                for p in (self.logs.patterns[:5] if self.logs else [])
+            ],
+            "traces": [
+                {"kind": t.kind, "root": t.root, "duration_ms": t.duration_ms}
+                for t in (self.traces.traces[:5] if self.traces else [])
             ],
         }
 

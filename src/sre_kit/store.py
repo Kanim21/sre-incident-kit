@@ -17,7 +17,7 @@ import sqlite3
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -355,6 +355,35 @@ class IncidentStore:
 
     # -- incidents ------------------------------------------------------------------------
 
+    def get_meta(self, key: str, default: Any = None) -> Any:
+        """A small JSON value kept in the meta table (tracker state, demo switches)."""
+        rows = self.query("SELECT value FROM meta WHERE key = ?", (key,))
+        return json.loads(rows[0]["value"]) if rows else default
+
+    def set_meta(self, key: str, value: Any) -> None:
+        with self.tx() as db:
+            db.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                       (key, json.dumps(value, default=str)))
+
+    def save_readings(self, results: list[Any], *, keep_hours: int = 24) -> None:
+        """Store one poll's check results (for trends and the Detection history); prune old ones."""
+        with self.tx() as db:
+            for r in results:
+                db.execute("INSERT OR REPLACE INTO signal_readings (grp, check_name, service, ts, state, value, data) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                           (r.group, r.check, r.service, r.evaluated_at.isoformat(), r.state, r.value,
+                            r.model_dump_json()))
+            cutoff = (utcnow() - timedelta(hours=keep_hours)).isoformat()
+            db.execute("DELETE FROM signal_readings WHERE ts < ?", (cutoff,))
+
+    def latest_readings(self) -> list[dict[str, Any]]:
+        """The newest stored result of every (group, check, service)."""
+        rows = self.query(
+            "SELECT r.data FROM signal_readings r JOIN (SELECT grp, check_name, service, max(ts) AS ts "
+            "FROM signal_readings GROUP BY grp, check_name, service) m "
+            "ON r.grp = m.grp AND r.check_name = m.check_name AND r.service = m.service AND r.ts = m.ts")
+        return [json.loads(r["data"]) for r in rows]
+
     def _record(self, row: sqlite3.Row) -> IncidentRecord:
         return IncidentRecord(
             id=row["id"],
@@ -600,6 +629,81 @@ class IncidentStore:
                        incident_id=r["incident_id"], outcome=r["outcome"], detail=json.loads(r["detail"]))
             for r in self.query(sql + " ORDER BY id DESC LIMIT ?", (*params, limit))
         ]
+
+    # -- postmortems ----------------------------------------------------------------------
+
+    def save_postmortem(self, doc_key: str, markdown: str, *, title: str, incident_id: str | None = None,
+                        kind: str = "generated", author: str | None = None) -> int:
+        """Save a new postmortem version (versions are immutable); returns the version number."""
+        if kind not in ("generated", "edited"):
+            raise ValueError("kind must be generated or edited")
+        with self.tx() as c:
+            row = c.execute("SELECT coalesce(max(version), 0) AS v FROM postmortems WHERE doc_key = ?",
+                            (doc_key,)).fetchone()
+            version = int(row["v"]) + 1
+            c.execute("INSERT INTO postmortems (doc_key, incident_id, version, kind, title, markdown, author, created_at) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (doc_key, incident_id, version, kind, title, markdown, author, iso(utcnow())))
+        return version
+
+    def postmortem_versions(self, doc_key: str) -> list[dict[str, Any]]:
+        """Every saved version of one postmortem, oldest first."""
+        return [dict(r) for r in self.query("SELECT * FROM postmortems WHERE doc_key = ? ORDER BY version", (doc_key,))]
+
+    def postmortems(self) -> list[dict[str, Any]]:
+        """The latest version of every postmortem, newest first."""
+        return [dict(r) for r in self.query(
+            "SELECT p.* FROM postmortems p JOIN (SELECT doc_key, max(version) AS v FROM postmortems GROUP BY doc_key) m "
+            "ON p.doc_key = m.doc_key AND p.version = m.v ORDER BY p.created_at DESC")]
+
+    def set_review_state(self, doc_key: str, version: int, state: str) -> None:
+        """Move a version through draft -> in review -> approved."""
+        if state not in ("draft", "in review", "approved"):
+            raise ValueError("review state must be draft, in review or approved")
+        with self.tx() as c:
+            c.execute("UPDATE postmortems SET review_state = ? WHERE doc_key = ? AND version = ?", (state, doc_key, version))
+
+    # -- scans and GameDay runs -----------------------------------------------------------
+
+    def save_scan(self, target: str, findings: list[dict[str, Any]], *, tools: dict[str, str] | None = None) -> int:
+        """Record one guardrail scan; returns its id."""
+        counts: dict[str, int] = {}
+        for f in findings:
+            counts[str(f.get("level", "unknown"))] = counts.get(str(f.get("level", "unknown")), 0) + 1
+        with self.tx() as c:
+            cur = c.execute("INSERT INTO scans (ts, target, counts, findings, tools) VALUES (?, ?, ?, ?, ?)",
+                            (iso(utcnow()), target, json.dumps(counts), json.dumps(findings, default=str),
+                             json.dumps(tools or {})))
+            return int(cur.lastrowid or 0)
+
+    def scans(self, limit: int = 50) -> list[dict[str, Any]]:
+        """Recent scans, newest first (findings decoded)."""
+        out = []
+        for r in self.query("SELECT * FROM scans ORDER BY id DESC LIMIT ?", (limit,)):
+            d = dict(r)
+            d["counts"], d["findings"], d["tools"] = json.loads(d["counts"]), json.loads(d["findings"]), json.loads(d["tools"])
+            out.append(d)
+        return out
+
+    def save_gameday_run(self, batch: str, scenario: str, *, category: str, mode: str, passed: bool,
+                         duration_ms: float, data: dict[str, Any]) -> None:
+        """Record one scenario result. ``mode`` is replay (synthetic data) or lab (live kind cluster)."""
+        if mode not in ("replay", "lab"):
+            raise ValueError("mode must be replay or lab")
+        with self.tx() as c:
+            c.execute("INSERT INTO gameday_runs (ts, batch, scenario, category, mode, passed, duration_ms, data) "
+                      "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                      (iso(utcnow()), batch, scenario, category, mode, int(passed), duration_ms,
+                       json.dumps(data, default=str)))
+
+    def gameday_runs(self, limit: int = 200) -> list[dict[str, Any]]:
+        """Recent scenario results, newest first."""
+        out = []
+        for r in self.query("SELECT * FROM gameday_runs ORDER BY id DESC LIMIT ?", (limit,)):
+            d = dict(r)
+            d["passed"], d["data"] = bool(d["passed"]), json.loads(d["data"])
+            out.append(d)
+        return out
 
     # -- legacy import --------------------------------------------------------------------
 

@@ -1,0 +1,72 @@
+{
+ "description": "CPU at 97% with flat traffic (a regression, not load), memory at 85%, OOMKills, a crash loop, a NotReady pod, a filling disk.",
+ "config": {
+  "services": {
+   "checkout": {
+    "namespace": "shop",
+    "rollouts": [
+     "checkout"
+    ],
+    "probe_targets": [
+     "https://shop.example.com/healthz"
+    ]
+   }
+  }
+ },
+ "values": {
+  "errors.burn_1h_5m.long": 0.2,
+  "errors.burn_1h_5m.short": 0.3,
+  "errors.burn_6h_30m.long": 0.2,
+  "errors.burn_6h_30m.short": 0.2,
+  "errors.burn_3d_6h.long": 0.2,
+  "errors.burn_3d_6h.short": 0.2,
+  "errors.http_5xx": 0.0002,
+  "latency.burn_1h_5m.long": 0.3,
+  "latency.burn_1h_5m.short": 0.3,
+  "latency.burn_6h_30m.long": 0.3,
+  "latency.burn_6h_30m.short": 0.3,
+  "latency.burn_3d_6h.long": 0.3,
+  "latency.burn_3d_6h.short": 0.3,
+  "latency.p95": 0.12,
+  "latency.p99": 0.3,
+  "traffic.drop": 1.02,
+  "saturation.cpu.v": 0.97,
+  "saturation.cpu.rps_now": 100,
+  "saturation.cpu.rps_base": 100,
+  "saturation.memory.v": 0.85,
+  "saturation.memory.rps_now": 100,
+  "saturation.memory.rps_base": 100,
+  "saturation.oomkills": 2,
+  "saturation.crashloop": 1,
+  "saturation.not_ready": 1,
+  "saturation.nodes_not_ready": 0,
+  "saturation.disk_space": 0.85,
+  "saturation.disk_io": 0.1,
+  "canary.error_ratio.canary": 0.001,
+  "canary.error_ratio.stable": 0.001,
+  "canary.p95_ratio.canary": 0.12,
+  "canary.p95_ratio.stable": 0.12,
+  "canary.p99_ratio.canary": 0.3,
+  "canary.p99_ratio.stable": 0.3,
+  "telemetry.scrape_down": 0,
+  "telemetry.stale": 15,
+  "telemetry.otel_metrics": 0,
+  "telemetry.otel_logs": 0,
+  "telemetry.otel_traces": 0,
+  "probes.success": 1,
+  "probes.latency": 0.2,
+  "probes.tls_expiry": 60
+ },
+ "expect": {
+  "saturation.cpu": "firing",
+  "saturation.memory": "warning",
+  "saturation.oomkills": "warning",
+  "saturation.crashloop": "firing",
+  "saturation.not_ready": "warning",
+  "saturation.disk_space": "warning",
+  "saturation.pool": "not_configured"
+ },
+ "expect_groups": {
+  "saturation": "firing"
+ }
+}

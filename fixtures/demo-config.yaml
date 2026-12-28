@@ -10,10 +10,12 @@ services:
     deployments: [checkout]
     scale: {min_replicas: 2, max_replicas: 12}
     runbook_url: https://runbooks.example.internal/checkout/error-budget-burn
+    probe_targets: [https://shop.example.internal/healthz]
   search:
     namespace: shop
     argocd_apps: [search]
     deployments: [search]
+    rollouts: [search]
   payments:
     namespace: shop
     argocd_apps: [payments]

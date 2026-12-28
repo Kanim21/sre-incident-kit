@@ -16,11 +16,16 @@ from datetime import datetime
 from pathlib import Path
 
 from sre_kit.adapters.changes import ChangeStore
-from sre_kit.adapters.prometheus import MetricFrame, MetricsSource, PrometheusMetricsSource
+from sre_kit.adapters.logs import LogsBackend, LokiLogs, TempoTraces, TracesBackend
+from sre_kit.adapters.prometheus import MetricFrame, MetricsSource, PromClient, PrometheusMetricsSource
 from sre_kit.config import Config, load_config
 from sre_kit.demo import demo_config, demo_metrics, demo_store
 from sre_kit.llm import LLMClient, LLMConfig
 from sre_kit.paths import state_dir
+from sre_kit.models import EvidenceBundle
+from sre_kit.signal_sources import ArgoPoller, SignalEngine
+from sre_kit.stages.s1_detect import triage_incident
+from sre_kit.stages.s2_triage import TriageConfig
 from sre_kit.store import IncidentStore
 
 
@@ -56,6 +61,7 @@ class Runtime:
     no_llm: bool = False
     prometheus_url: str | None = None
     _changes: ChangeStore | None = field(default=None, repr=False)
+    _engine: SignalEngine | None = field(default=None, repr=False)
 
     @classmethod
     def open(cls, *, demo: bool = False, state: str | Path | None = None, config_path: str | Path | None = None,
@@ -84,6 +90,46 @@ class Runtime:
             return UnconfiguredMetrics()
         return PrometheusMetricsSource(self.prometheus_url, token=self.config.prometheus.token(),
                                        timeout=self.config.prometheus.timeout_seconds)
+
+    def logs(self) -> LogsBackend | None:
+        """Loki, when configured (demo: none)."""
+        if self.demo or not self.config.loki.url:
+            return None
+        e = self.config.loki
+        return LokiLogs(e.url, token=e.token(), token_env=e.token_env, timeout=e.timeout_seconds)
+
+    def traces(self) -> TracesBackend | None:
+        """Tempo, when configured (demo: none)."""
+        if self.demo or not self.config.tempo.url:
+            return None
+        e = self.config.tempo
+        return TempoTraces(e.url, token=e.token(), token_env=e.token_env, timeout=e.timeout_seconds,
+                           trace_url=e.trace_url)
+
+    def prom(self) -> PromClient | None:
+        """Read-only Prometheus client for detection signals (None when not configured)."""
+        if self.demo or not self.prometheus_url:
+            return None
+        e = self.config.prometheus
+        return PromClient(self.prometheus_url, token=e.token(), token_env=e.token_env, timeout=e.timeout_seconds)
+
+    def signal_engine(self) -> SignalEngine:
+        """The detection signal engine (cached per process)."""
+        if self._engine is None:
+            argo = self.config.argocd
+            poller = (ArgoPoller(argo.url, token=argo.token(), token_env=argo.token_env, timeout=argo.timeout_seconds)
+                      if argo.url and not self.demo else None)
+            self._engine = SignalEngine(self.config, self.store, demo=self.demo, prom=self.prom(), logs=self.logs(),
+                                        traces=self.traces(), argo_poller=poller,
+                                        argo_webhook=bool(self.config.server.webhook_token()) and not self.demo)
+        return self._engine
+
+    def triage(self, incident_id: str, *, actor: str | None = None, cfg: TriageConfig | None = None,
+               llm: bool = True) -> EvidenceBundle | None:
+        """Triage a saved incident with every configured source."""
+        return triage_incident(self.store, incident_id, self.metrics(), self.changes(),
+                               llm=self.llm() if llm else None, cfg=cfg, config=self.config, actor=actor,
+                               logs=self.logs(), traces=self.traces())
 
     def changes(self) -> ChangeStore:
         """The change-event store (demo: re-seeded with the demo events once per process)."""

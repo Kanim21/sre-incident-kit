@@ -1,0 +1,131 @@
+# sre-incident-kit configuration. Copy to sre-kit.yaml (or point $SRE_KIT_CONFIG at it).
+#
+# Only `prometheus.url` is needed to be useful. Everything else is optional: an
+# integration that is not set up shows "Not configured", never healthy.
+#
+# Secrets never go in this file. Each integration names the environment variable
+# that holds its token (`token_env`); the value is read at run time and never stored,
+# logged or returned. Unknown keys are rejected so a typo (or a pasted token) fails loudly.
+#
+# Environment overrides that keep working: SRE_KIT_PROMETHEUS_URL, SRE_KIT_ARGOCD_URL,
+# SRE_KIT_GRAFANA_URL, SRE_KIT_LOKI_URL, SRE_KIT_TEMPO_URL, SRE_KIT_LLM_BASE_URL,
+# SRE_KIT_LLM_MODEL, SRE_KIT_LLM_TIMEOUT, SRE_KIT_NO_LLM=1, SRE_KIT_HOME (state folder).
+# Check everything with:  sre-kit doctor
+
+prometheus:
+  url: http://localhost:9090           # Prometheus or Thanos Query; read-only API calls only
+  token_env: SRE_KIT_PROMETHEUS_TOKEN
+  timeout_seconds: 10
+
+loki:                                   # optional: error-log patterns in Triage, error-log signal
+  url: null                             # e.g. http://loki.monitoring:3100
+  token_env: SRE_KIT_LOKI_TOKEN
+
+tempo:                                  # optional: slow / failed trace links in Triage
+  url: null                             # e.g. http://tempo.monitoring:3200
+  token_env: SRE_KIT_TEMPO_TOKEN
+  trace_url: null                       # e.g. https://grafana.example.com/explore?traceId=${trace_id}
+
+argocd:                                 # optional: change history, control-plane signals, rollback
+  url: null                             # e.g. https://argocd.example.com (read-only API)
+  token_env: SRE_KIT_ARGOCD_TOKEN
+
+grafana:                                # optional: deploy annotations as change events
+  url: null
+  token_env: SRE_KIT_GRAFANA_TOKEN
+
+llm:                                    # explains already-scored evidence; never ranks, never picks commands
+  enabled: true
+  base_url: http://localhost:11434/v1   # any OpenAI-compatible endpoint (Ollama by default)
+  model: llama3.2
+  api_key_env: SRE_KIT_LLM_API_KEY
+  timeout_seconds: 30
+
+alert_mapping:
+  # label keys tried in order to find the service an alert belongs to
+  service_labels: [service, app, job, app_kubernetes_io_name]
+  # extra mapping for alerts without a service label: label -> {value or glob -> service}
+  label_map:
+    slo:
+      "checkout-*": checkout
+  respect_severity_label: true          # a severity label always wins over the computed severity
+  burn_rate_rules:                       # SRE Workbook defaults for a 30-day SLO
+    - {severity: page, burn_rate: 14.4, long_window: 1h, short_window: 5m}
+    - {severity: page, burn_rate: 6, long_window: 6h, short_window: 30m}
+    - {severity: ticket, burn_rate: 1, long_window: 3d, short_window: 6h}
+
+services:
+  checkout:
+    namespace: shop
+    slo_target: 0.999                    # availability SLO (error budget = 0.1%)
+    # PromQL label matchers for this service's HTTP series (default: service="checkout")
+    selector: 'service="checkout"'
+    latency_threshold_seconds: 0.5       # slow-request SLI; must be a histogram bucket boundary
+    latency_slo_target: 0.99             # 99% of requests faster than the threshold
+    probe_targets: [https://shop.example.com/healthz]   # blackbox exporter `instance` values
+    log_selector: '{namespace="shop", app="checkout"}'  # LogQL stream selector
+    trace_service: checkout               # service.name in traces
+    argocd_apps: [checkout, checkout-secrets]
+    deployments: [checkout]
+    rollouts: []                          # Argo Rollouts that may be aborted (enables canary checks)
+    canary: null                          # true to run canary checks without Rollouts (track="canary"/"stable" labels)
+    scale: {min_replicas: 2, max_replicas: 12}
+    runbook_url: https://runbooks.example.com/checkout
+    thresholds:                           # per-check overrides of warn / fire
+      errors.http_5xx: {warn: 0.02, fire: 0.1}
+    queries:                              # PromQL overrides; ${sel} ${service} ${namespace} ${le} ${targets} are filled in
+      saturation.pool: 'max(db_pool_in_use{service="checkout"} / db_pool_max{service="checkout"})'
+
+execution:
+  enabled: false                         # off by default; every run still needs a fresh human approval
+  kube_context: null                     # required before enabling: kubectl always gets --context=<this>
+  approval_ttl_seconds: 300              # approvals expire after 5 minutes at most
+  command_timeout_seconds: 300
+  recovery_window_minutes: 5
+
+scan:
+  paths: []                              # folders the Prevention dashboard may scan, e.g. [~/src/omni-obs-platform/k8s]
+
+poll:
+  enabled: true                          # evaluate every signal on an interval (in `sre-kit serve` and the dashboards)
+  interval_seconds: 60
+  open_incidents: false                  # true: a Firing check opens a page incident (fingerprint poll:<check>:<service>)
+
+signals:
+  disabled: []                           # check ids to turn off, e.g. [telemetry.otel_logs]
+  stale_after_seconds: 300               # older data is shown as Unknown (stale), never as healthy
+  trend_minutes: 30
+  step_seconds: 60
+  argocd_out_of_sync_grace_seconds: 300  # a brief OutOfSync during a normal sync does not alert
+  argocd_degraded_grace_seconds: 120
+  tls_ticket_days: 14
+  tls_page_days: 3
+  thresholds: {}                          # global per-check overrides; per-service overrides win
+
+server:
+  webhook_token_env: SRE_KIT_WEBHOOK_TOKEN     # Alertmanager and Argo CD webhooks (Authorization: Bearer ...)
+  dashboard_token_env: SRE_KIT_DASHBOARD_TOKEN # dashboards when not on localhost; must differ from the webhook token
+  allowed_hosts: []
+  max_body_bytes: 1048576
+
+# Argo CD notifications -> POST /webhook/argocd (needs the webhook token). Example template:
+#
+#   service.webhook.sre-kit: |
+#     url: http://sre-kit.example.internal:8080/webhook/argocd
+#     headers:
+#       - name: Authorization
+#         value: Bearer $sre-kit-webhook-token
+#   template.sre-kit: |
+#     webhook:
+#       sre-kit:
+#         method: POST
+#         body: |
+#           {"app": "{{.app.metadata.name}}",
+#            "sync_status": "{{.app.status.sync.status}}",
+#            "health_status": "{{.app.status.health.status}}",
+#            "operation_phase": "{{if .app.status.operationState}}{{.app.status.operationState.phase}}{{end}}"}
+#   trigger.on-any-change: |
+#     - when: "true"
+#       send: [sre-kit]
+#
+# Auto-sync and self-heal are never changed by this tool.

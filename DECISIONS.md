@@ -41,3 +41,49 @@ Each entry: what was chosen and why (usually: the simpler option).
     labelled that way in the scorecard.
 13. **Embedded rule files in ConfigMaps** are scanned when the data key ends in
     `.yml`, `.yaml` or `.rules`. Findings point at the `alert:` line in the outer file.
+
+## Phase 2: storage, configuration and signals
+
+14. **One check = one or more PromQL parts plus thresholds.** Values come from a range query
+    over `signals.trend_minutes` (30) at `signals.step_seconds` (60). The latest point is the
+    value, and its age is the data age. Older than `stale_after_seconds` (300) is Unknown (stale).
+    A group's state is its worst check: Firing > Warning > Unknown > Healthy > Not configured.
+15. **Burn checks come from `alert_mapping.burn_rate_rules`**, so detection and alert
+    classification can't disagree. Page rules fire, ticket rules warn. The value is
+    min(long, short), so both windows must burn.
+16. **Latency SLI = share of requests slower than `latency_threshold_seconds`**, from histogram
+    buckets (status code ignored, so slow 200s count). p95/p99 thresholds default to T/2T and 2T/4T.
+17. **Traffic never uses error ratios.** The traffic check compares the 5m rate with the
+    previous hour (warn < 50%, fire < 20%), and `absent()` catches a service that has vanished.
+18. **Zero-fill only when the exporter is present** (`X or 0 * guard`). A missing exporter is
+    Unknown with the reason, never a reassuring 0.
+19. **CPU/memory near the limit is judged against traffic.** At ≥95% with flat traffic (±10%) it
+    fires (likely a regression). With traffic moving it only warns (likely load).
+20. **Canary error ratio has a 1% floor.** A canary under 1% errors is never flagged, whatever
+    the ratio. The stable ratio is floored at 0.1% to avoid division by zero.
+21. **Count thresholds are inclusive** ("fire at 1 crash-looping container"). Other thresholds are strict.
+22. **Logs signal:** error lines in the last 5m vs the mean of the previous 12 5-minute buckets,
+    with a 10-line floor. If Loki answers with no error lines, the signal is Healthy. If Loki is
+    down, it is Unknown. **Traces signal:** failed traces in 15m (warn 5, fire 20, capped at 100).
+23. **Argo CD state is debounced and persisted** (store meta `argocd_apps`), so a restart keeps
+    the timers. OutOfSync counts only after `argocd_out_of_sync_grace_seconds` (300) with no
+    sync running. Degraded/Missing counts after 120s, and a Failed/Error operation counts until
+    the next Succeeded. Webhook-only setups don't treat a quiet period as stale (Argo only
+    notifies on change), but the reason shows when the last event arrived.
+24. **`/webhook/argocd` always needs the webhook token** (503 if none is set). Only apps listed
+    in the config are kept, status words must be plain letters, and everything else is
+    ignored and counted in the audit log.
+25. **The poller only stores readings by default.** With `poll.open_incidents: true`, a
+    *Firing* check opens a page incident through the Alertmanager path (fingerprint
+    `poll:<check>:<service>`). Healthy sends a resolved alert, which records the alert as
+    cleared but never closes the incident. Unknown resolves nothing, and warnings never page.
+    The poller runs inside `sre-kit serve` (`--no-poll` to turn it off).
+26. **Demo signals are synthetic and deterministic.** `sre-kit signals --demo --fire <group>` /
+    `--recover <group>` forces the first eligible service's checks past their thresholds.
+    The connection-pool check stays Not configured on purpose, to show that state.
+27. **`sre-kit doctor` is read-only.** It parses the config, GETs one health endpoint per
+    integration, and runs every signal query once. It never contacts Kubernetes: with
+    execution enabled, it only checks that kubectl/argocd exist and that a context is pinned.
+    It exits 1 when something must be fixed.
+28. **Secrets are redacted** (`redact.py`) from log examples, patterns and the whole LLM
+    payload before anything is saved or sent.
