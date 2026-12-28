@@ -13,7 +13,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 
 def utcnow() -> datetime:
@@ -32,11 +32,20 @@ class FailureClass(str, Enum):
 
 
 class Severity(str, Enum):
-    """Alert routing derived from multi-window burn rate."""
+    """Alert routing. Computed from multi-window burn rate unless the alert carries a label."""
 
-    PAGE = "page"  # >= 14.4x (2% of a 30d budget in 1h)
-    TICKET = "ticket"  # >= 6x (5% of a 30d budget in 6h)
+    PAGE = "page"  # default: >= 14.4x (1h/5m) or >= 6x (6h/30m)
+    TICKET = "ticket"  # default: >= 1x (3d/6h)
     INFO = "info"
+
+
+SignalState = Literal["fired", "quiet", "unknown"]
+Verdict = Literal["likely_change", "no_likely_change", "not_enough_data"]
+VERDICT_TEXT = {
+    "likely_change": "Likely contributing change",
+    "no_likely_change": "No likely change found",
+    "not_enough_data": "Not enough data",
+}
 
 
 class ChangeKind(str, Enum):
@@ -79,6 +88,13 @@ class Incident(BaseModel):
     started_at: AwareDatetime
     summary: str | None = None
     labels: dict[str, str] = Field(default_factory=dict)
+    #: severity computed from the burn rate alone, kept beside the (possibly labeled) severity
+    computed_severity: Severity | None = None
+    severity_source: Literal["label", "burn_rate", "default", "manual"] = "burn_rate"
+    #: True when no label could be mapped to a service
+    unmapped: bool = False
+    fingerprint: str | None = None
+    source: Literal["alertmanager", "manual", "poll", "argocd", "gameday"] = "alertmanager"
 
 
 class AnalysisWindows(BaseModel):
@@ -91,15 +107,38 @@ class AnalysisWindows(BaseModel):
 
 
 class SignalReport(BaseModel):
-    """Outcome of one deterministic check."""
+    """Outcome of one deterministic check: fired, quiet or unknown (missing data is never quiet)."""
 
     name: str
     failure_class: FailureClass
-    fired: bool
+    state: SignalState
     baseline: float | None = None
     observed: float | None = None
     threshold: str
     detail: str
+    group: str | None = None
+    query: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_v1(cls, data: Any) -> Any:
+        """Accept bundles saved before tri-state signals (``fired: bool``)."""
+        if isinstance(data, dict) and "state" not in data and "fired" in data:
+            data = dict(data)
+            fired = data.pop("fired")
+            no_data = "no " in str(data.get("detail", "")) and data.get("observed") is None
+            data["state"] = "fired" if fired else ("unknown" if no_data else "quiet")
+        return data
+
+    @property
+    def fired(self) -> bool:
+        """True only when the check fired."""
+        return self.state == "fired"
+
+    @property
+    def unknown(self) -> bool:
+        """True when the data needed for the check was missing."""
+        return self.state == "unknown"
 
 
 class CandidateScore(BaseModel):
@@ -135,10 +174,27 @@ class MitigationAction(BaseModel):
     timestamp: AwareDatetime = Field(default_factory=utcnow)
     change_id: str | None
     command: str | None
-    mode: Literal["dry-run", "executed", "declined", "failed", "unavailable"]
+    mode: Literal["preview", "dry-run", "executed", "declined", "failed", "unavailable", "refused", "recovery"]
     exit_code: int | None = None
     output: str | None = None
     operator: str | None = None
+    #: for mode="recovery": Recovered / Not recovered / Unknown, and when recovery was seen
+    recovery: Literal["Recovered", "Not recovered", "Unknown"] | None = None
+    recovered_at: AwareDatetime | None = None
+
+
+class Measurements(BaseModel):
+    """Values measured from metrics during triage (used by the postmortem, never estimated)."""
+
+    total_requests: float | None = None
+    failed_requests: float | None = None
+    error_ratio: float | None = None
+    baseline_rps: float | None = None
+    window_minutes: float | None = None
+    #: first sample over threshold of a fired error signal (estimated from the data)
+    onset_at: AwareDatetime | None = None
+    recovered_at: AwareDatetime | None = None
+    notes: list[str] = Field(default_factory=list)
 
 
 class EvidenceBundle(BaseModel):
@@ -152,11 +208,31 @@ class EvidenceBundle(BaseModel):
     analysis: Analysis | None = None
     mitigations: list[MitigationAction] = Field(default_factory=list)
     generated_at: AwareDatetime = Field(default_factory=utcnow)
+    #: deterministic verdict; ``likely_change_id`` is set only when the evidence supports it
+    verdict: Verdict = "not_enough_data"
+    verdict_reasons: list[str] = Field(default_factory=list)
+    likely_change_id: str | None = None
+    #: changes made after symptoms began: shown separately, never a cause
+    later_changes: list[ChangeEvent] = Field(default_factory=list)
+    measurements: Measurements = Field(default_factory=Measurements)
+    triage_error: str | None = None
+    #: set when the store saved it
+    evidence_id: int | None = None
 
     @property
     def top(self) -> CandidateScore | None:
-        """Highest-ranked candidate, if any."""
+        """Highest-ranked candidate, if any (not necessarily a likely cause: see ``likely``)."""
         return self.candidates[0] if self.candidates else None
+
+    @property
+    def likely(self) -> CandidateScore | None:
+        """The likely contributing change, only when the verdict supports one."""
+        return self.candidate(self.likely_change_id) if self.likely_change_id else None
+
+    @property
+    def verdict_text(self) -> str:
+        """Human text for the verdict."""
+        return VERDICT_TEXT[self.verdict]
 
     def candidate(self, change_id: str) -> CandidateScore | None:
         """Look up a candidate by change id."""
@@ -180,9 +256,12 @@ class EvidenceBundle(BaseModel):
                     "detail": s.detail,
                 }
                 for s in self.signals
-                if s.fired
+                if s.state == "fired"
             ],
-            "signals_quiet": [s.name for s in self.signals if not s.fired],
+            "signals_quiet": [s.name for s in self.signals if s.state == "quiet"],
+            "signals_unknown": [{"check": s.name, "reason": s.detail} for s in self.signals if s.state == "unknown"],
+            "verdict": self.verdict,
+            "likely_change_id": self.likely_change_id,
             "candidates": [
                 {
                     "change_id": c.change.id,

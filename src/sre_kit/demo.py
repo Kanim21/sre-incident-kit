@@ -8,6 +8,7 @@ from typing import Any
 
 from sre_kit.adapters.changes import ChangeStore, load_changes_file
 from sre_kit.adapters.prometheus import FixtureMetricsSource
+from sre_kit.config import Config
 from sre_kit.paths import fixtures_dir
 
 
@@ -27,3 +28,19 @@ def demo_store(state: Path) -> ChangeStore:
     store.clear()
     store.add(load_changes_file(fixtures_dir() / "demo_changes.json"))
     return store
+
+
+def demo_config() -> Config:
+    """The demo configuration (services checkout/search/payments in namespace shop).
+
+    Environment variables are deliberately not applied: demo mode never talks to a
+    real Prometheus, Argo CD or LLM, whatever the shell has set.
+    """
+    import yaml
+
+    from sre_kit.config import parse_config
+
+    path = fixtures_dir() / "demo-config.yaml"
+    config = parse_config(yaml.safe_load(path.read_text()), source=str(path), env=False)
+    config.execution.enabled = False
+    return config

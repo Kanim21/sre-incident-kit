@@ -8,6 +8,7 @@ import pytest
 from typer.testing import CliRunner
 
 from sre_kit.cli import app
+from sre_kit.stages.s6_verify import scenarios
 
 runner = CliRunner()
 
@@ -23,12 +24,12 @@ def test_demo_pipeline(state: Path, tmp_path: Path) -> None:
         result = runner.invoke(app, args)
         assert result.exit_code == 0, result.output
     assert "argocd app rollback checkout-secrets 40" in result.output
-    # --execute without a TTY is refused, never run
+    # demo mode can never execute, whatever is typed
     result = runner.invoke(app, ["mitigate", "--demo", "--execute"], input="y\n")
-    assert result.exit_code == 0 and "declined" in result.output
+    assert result.exit_code == 0 and "refused" in result.output and "demo mode never executes" in result.output
     result = runner.invoke(app, ["postmortem", "--demo", "--out", str(tmp_path / "pm")])
     assert result.exit_code == 0, result.output
-    assert (tmp_path / "pm" / "incident-20261117-checkout.md").is_file()
+    assert (tmp_path / "pm" / "postmortem-inc-20261117-1405-checkout.md").is_file()
 
 
 def test_check_and_gameday_exit_codes(state: Path) -> None:
@@ -36,7 +37,8 @@ def test_check_and_gameday_exit_codes(state: Path) -> None:
     good = Path(__file__).resolve().parents[1] / "fixtures" / "sample_manifests" / "good_deployment.yaml"
     assert runner.invoke(app, ["check", str(good)]).exit_code == 0
     result = runner.invoke(app, ["gameday"])
-    assert result.exit_code == 0 and "4/4 scenarios passed" in result.output
+    n = len(scenarios())
+    assert result.exit_code == 0 and f"{n}/{n} scenarios passed" in result.output
 
 
 def test_live_mode_requires_prometheus(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:

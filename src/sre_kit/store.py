@@ -1,0 +1,630 @@
+"""Shared SQLite store: the one place the six tools exchange incidents.
+
+Tables: incidents, alerts (keyed by Alertmanager fingerprint), evidence (immutable
+triage bundles), timeline, mitigations, approvals, postmortems (versioned), action
+items, scans, suppressions, GameDay runs, signal readings, coverage proofs and an
+append-only audit log.
+
+Immutability is enforced in SQLite itself with triggers, so no code path (including
+a future bug) can rewrite evidence or the audit log. Every tool opens its own
+connection; WAL mode and a busy timeout let six processes share one file.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from sre_kit.models import Analysis, EvidenceBundle, Incident, MitigationAction, Severity, utcnow
+
+SCHEMA_VERSION = 1
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS incidents (
+    id              TEXT PRIMARY KEY,
+    service         TEXT NOT NULL,
+    severity        TEXT NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'open',        -- open | acknowledged | resolved
+    triage_status   TEXT NOT NULL DEFAULT 'pending',     -- pending | complete | incomplete
+    triage_error    TEXT,
+    alert_cleared   INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    acknowledged_at TEXT,
+    acknowledged_by TEXT,
+    resolved_at     TEXT,
+    resolved_by     TEXT,
+    lead            TEXT,
+    next_update_at  TEXT,
+    data            TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_incidents_service ON incidents (service, status);
+CREATE TABLE IF NOT EXISTS alerts (
+    fingerprint   TEXT PRIMARY KEY,
+    incident_id   TEXT NOT NULL REFERENCES incidents(id),
+    alertname     TEXT NOT NULL,
+    status        TEXT NOT NULL,
+    starts_at     TEXT NOT NULL,
+    ends_at       TEXT,
+    first_seen    TEXT NOT NULL,
+    last_seen     TEXT NOT NULL,
+    receive_count INTEGER NOT NULL DEFAULT 1,
+    cleared_at    TEXT,
+    labels        TEXT NOT NULL,
+    annotations   TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_alerts_incident ON alerts (incident_id);
+CREATE TABLE IF NOT EXISTS evidence (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id TEXT NOT NULL REFERENCES incidents(id),
+    created_at  TEXT NOT NULL,
+    verdict     TEXT NOT NULL,
+    data        TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_incident ON evidence (incident_id, id);
+CREATE TRIGGER IF NOT EXISTS evidence_no_update BEFORE UPDATE ON evidence
+BEGIN SELECT RAISE(ABORT, 'evidence is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS evidence_no_delete BEFORE DELETE ON evidence
+BEGIN SELECT RAISE(ABORT, 'evidence is immutable'); END;
+CREATE TABLE IF NOT EXISTS explanations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    evidence_id INTEGER NOT NULL REFERENCES evidence(id),
+    created_at  TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    data        TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS timeline (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id TEXT NOT NULL,
+    ts          TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    text        TEXT NOT NULL,
+    author      TEXT,
+    hidden      INTEGER NOT NULL DEFAULT 0,
+    corrected   TEXT,
+    data        TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_timeline_incident ON timeline (incident_id, ts);
+CREATE TABLE IF NOT EXISTS mitigations (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id TEXT NOT NULL,
+    ts          TEXT NOT NULL,
+    mode        TEXT NOT NULL,
+    data        TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS mitigations_no_update BEFORE UPDATE ON mitigations
+BEGIN SELECT RAISE(ABORT, 'mitigation log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS mitigations_no_delete BEFORE DELETE ON mitigations
+BEGIN SELECT RAISE(ABORT, 'mitigation log is append-only'); END;
+CREATE TABLE IF NOT EXISTS approvals (
+    id          TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL,
+    option_key  TEXT NOT NULL,
+    command     TEXT NOT NULL,
+    target_hash TEXT NOT NULL,
+    approver    TEXT NOT NULL,
+    reason      TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    expires_at  TEXT NOT NULL,
+    used_at     TEXT,
+    void_reason TEXT
+);
+CREATE TABLE IF NOT EXISTS executions (
+    lock_key    TEXT PRIMARY KEY,               -- one running execution per target
+    approval_id TEXT NOT NULL,
+    started_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS postmortems (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_key      TEXT NOT NULL,                 -- incident id, or 'manual-<n>'
+    incident_id  TEXT,
+    version      INTEGER NOT NULL,
+    kind         TEXT NOT NULL,                 -- generated | edited
+    title        TEXT NOT NULL,
+    markdown     TEXT NOT NULL,
+    review_state TEXT NOT NULL DEFAULT 'draft', -- draft | in review | approved
+    author       TEXT,
+    created_at   TEXT NOT NULL,
+    UNIQUE (doc_key, version)
+);
+CREATE TRIGGER IF NOT EXISTS postmortems_no_update_text BEFORE UPDATE OF markdown, kind, version ON postmortems
+BEGIN SELECT RAISE(ABORT, 'postmortem versions are immutable; save a new version'); END;
+CREATE TABLE IF NOT EXISTS action_items (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_key     TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    owner       TEXT,
+    due         TEXT,
+    status      TEXT NOT NULL DEFAULT 'open',   -- open | in progress | done
+    check_rule  TEXT,                           -- guardrail rule id that prevents a repeat
+    evidence    TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scans (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts         TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    counts     TEXT NOT NULL,
+    findings   TEXT NOT NULL,
+    tools      TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS suppressions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL,                  -- rule_id:file:resource
+    rule_id    TEXT NOT NULL,
+    reason     TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+    expires_at TEXT NOT NULL,
+    created_by TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS gameday_runs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          TEXT NOT NULL,
+    batch       TEXT NOT NULL,
+    scenario    TEXT NOT NULL,
+    category    TEXT NOT NULL,
+    mode        TEXT NOT NULL,                  -- replay | lab
+    passed      INTEGER NOT NULL,
+    duration_ms REAL NOT NULL,
+    data        TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS signal_readings (
+    grp         TEXT NOT NULL,
+    check_name  TEXT NOT NULL,
+    service     TEXT NOT NULL,
+    ts          TEXT NOT NULL,
+    state       TEXT NOT NULL,
+    value       REAL,
+    data        TEXT NOT NULL,
+    PRIMARY KEY (grp, check_name, service, ts)
+);
+CREATE INDEX IF NOT EXISTS idx_readings_ts ON signal_readings (ts);
+CREATE TABLE IF NOT EXISTS coverage_proofs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    tool        TEXT NOT NULL,
+    capability  TEXT NOT NULL,
+    environment TEXT NOT NULL,                  -- live connection or lab context it was proven against
+    proven_at   TEXT NOT NULL,
+    detail      TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS audit_log (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts          TEXT NOT NULL,
+    actor       TEXT,
+    action      TEXT NOT NULL,
+    incident_id TEXT,
+    outcome     TEXT NOT NULL,
+    detail      TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+CREATE TABLE IF NOT EXISTS imports (path TEXT PRIMARY KEY, imported_at TEXT NOT NULL);
+"""
+
+
+def iso(ts: datetime | None) -> str | None:
+    """UTC ISO-8601 with a Z suffix (sortable as text)."""
+    if ts is None:
+        return None
+    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def parse_ts(text: str | None) -> datetime | None:
+    """Inverse of :func:`iso`."""
+    if not text:
+        return None
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+class IncidentRecord(BaseModel):
+    """An incident row with its workflow state."""
+
+    id: str
+    incident: Incident
+    status: str
+    triage_status: str
+    triage_error: str | None = None
+    alert_cleared: bool = False
+    created_at: datetime
+    updated_at: datetime
+    acknowledged_at: datetime | None = None
+    acknowledged_by: str | None = None
+    resolved_at: datetime | None = None
+    resolved_by: str | None = None
+    lead: str | None = None
+    next_update_at: datetime | None = None
+
+    @property
+    def severity(self) -> Severity:
+        """Current severity (label, burn rate or a person's change)."""
+        return self.incident.severity
+
+    @property
+    def service(self) -> str:
+        """Service name (``unmapped`` when no label matched)."""
+        return self.incident.service
+
+
+class AlertRecord(BaseModel):
+    """One Alertmanager alert, deduplicated by fingerprint."""
+
+    fingerprint: str
+    incident_id: str
+    alertname: str
+    status: str
+    starts_at: datetime
+    ends_at: datetime | None = None
+    first_seen: datetime
+    last_seen: datetime
+    receive_count: int
+    cleared_at: datetime | None = None
+    labels: dict[str, str] = Field(default_factory=dict)
+    annotations: dict[str, str] = Field(default_factory=dict)
+
+
+class TimelineEntry(BaseModel):
+    """One timeline event."""
+
+    id: int
+    incident_id: str
+    ts: datetime
+    kind: str
+    text: str
+    author: str | None = None
+    hidden: bool = False
+    corrected: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+
+    @property
+    def display_text(self) -> str:
+        """Corrected text if a person corrected it."""
+        return self.corrected or self.text
+
+
+class AuditEntry(BaseModel):
+    """One append-only audit record."""
+
+    id: int
+    ts: datetime
+    actor: str | None
+    action: str
+    incident_id: str | None
+    outcome: str
+    detail: dict[str, Any]
+
+
+class IncidentStore:
+    """Thread-safe access to the shared SQLite database."""
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=10, isolation_level=None)
+        self.conn.row_factory = sqlite3.Row
+        self.lock = threading.RLock()
+        with self.lock:
+            if self.path != ":memory:":
+                self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA busy_timeout=10000")
+            self.conn.execute("PRAGMA foreign_keys=ON")
+            self.conn.executescript(_SCHEMA)
+            self.conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+
+    # -- plumbing -------------------------------------------------------------------------
+
+    def close(self) -> None:
+        """Close the connection."""
+        with self.lock:
+            self.conn.close()
+
+    def __enter__(self) -> IncidentStore:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    @contextmanager
+    def tx(self) -> Iterator[sqlite3.Connection]:
+        """An IMMEDIATE transaction (serializes writers across processes)."""
+        with self.lock:
+            self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                yield self.conn
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
+            self.conn.execute("COMMIT")
+
+    def query(self, sql: str, params: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
+        """Run a read query."""
+        with self.lock:
+            return self.conn.execute(sql, params).fetchall()
+
+    # -- incidents ------------------------------------------------------------------------
+
+    def _record(self, row: sqlite3.Row) -> IncidentRecord:
+        return IncidentRecord(
+            id=row["id"],
+            incident=Incident.model_validate_json(row["data"]),
+            status=row["status"],
+            triage_status=row["triage_status"],
+            triage_error=row["triage_error"],
+            alert_cleared=bool(row["alert_cleared"]),
+            created_at=parse_ts(row["created_at"]),
+            updated_at=parse_ts(row["updated_at"]),
+            acknowledged_at=parse_ts(row["acknowledged_at"]),
+            acknowledged_by=row["acknowledged_by"],
+            resolved_at=parse_ts(row["resolved_at"]),
+            resolved_by=row["resolved_by"],
+            lead=row["lead"],
+            next_update_at=parse_ts(row["next_update_at"]),
+        )
+
+    def create_incident(self, incident: Incident, *, triage_status: str = "pending",
+                        triage_error: str | None = None, at: datetime | None = None) -> IncidentRecord:
+        """Insert a new incident (fails if the id exists)."""
+        now = iso(at or utcnow())
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO incidents (id, service, severity, triage_status, triage_error, created_at, updated_at, data)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (incident.id, incident.service, incident.severity.value, triage_status, triage_error, now, now,
+                 incident.model_dump_json()),
+            )
+        return self.get_incident(incident.id)
+
+    def get_incident(self, incident_id: str) -> IncidentRecord:
+        """Load one incident; raises KeyError if missing."""
+        rows = self.query("SELECT * FROM incidents WHERE id = ?", (incident_id,))
+        if not rows:
+            raise KeyError(incident_id)
+        return self._record(rows[0])
+
+    def find_incident(self, incident_id: str) -> IncidentRecord | None:
+        """Load one incident or None."""
+        try:
+            return self.get_incident(incident_id)
+        except KeyError:
+            return None
+
+    def list_incidents(self, *, status: str | None = None, service: str | None = None,
+                       limit: int = 200) -> list[IncidentRecord]:
+        """Incidents, newest first."""
+        sql, params = "SELECT * FROM incidents WHERE 1=1", []
+        if status == "active":
+            sql += " AND status != 'resolved'"
+        elif status:
+            sql += " AND status = ?"
+            params.append(status)
+        if service:
+            sql += " AND service = ?"
+            params.append(service)
+        sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+        params.append(limit)
+        return [self._record(r) for r in self.query(sql, tuple(params))]
+
+    def open_incident_for(self, service: str) -> IncidentRecord | None:
+        """The newest unresolved incident for ``service``."""
+        rows = self.query(
+            "SELECT * FROM incidents WHERE service = ? AND status != 'resolved' ORDER BY created_at DESC LIMIT 1",
+            (service,),
+        )
+        return self._record(rows[0]) if rows else None
+
+    def update_incident(self, incident_id: str, **fields: Any) -> IncidentRecord:
+        """Update workflow columns (and ``incident`` data) on an incident."""
+        allowed = {"status", "triage_status", "triage_error", "alert_cleared", "acknowledged_at", "acknowledged_by",
+                   "resolved_at", "resolved_by", "lead", "next_update_at", "incident"}
+        unknown = set(fields) - allowed
+        if unknown:
+            raise ValueError(f"cannot update {sorted(unknown)}")
+        sets, params = ["updated_at = ?"], [iso(utcnow())]
+        for key, value in fields.items():
+            if key == "incident":
+                sets += ["data = ?", "severity = ?", "service = ?"]
+                params += [value.model_dump_json(), value.severity.value, value.service]
+                continue
+            sets.append(f"{key} = ?")
+            params.append(iso(value) if isinstance(value, datetime) else (int(value) if isinstance(value, bool) else value))
+        params.append(incident_id)
+        with self.tx() as c:
+            cur = c.execute(f"UPDATE incidents SET {', '.join(sets)} WHERE id = ?", tuple(params))  # noqa: S608
+            if cur.rowcount != 1:
+                raise KeyError(incident_id)
+        return self.get_incident(incident_id)
+
+    # -- alerts ---------------------------------------------------------------------------
+
+    def _alert(self, row: sqlite3.Row) -> AlertRecord:
+        return AlertRecord(
+            fingerprint=row["fingerprint"], incident_id=row["incident_id"], alertname=row["alertname"],
+            status=row["status"], starts_at=parse_ts(row["starts_at"]), ends_at=parse_ts(row["ends_at"]),
+            first_seen=parse_ts(row["first_seen"]), last_seen=parse_ts(row["last_seen"]),
+            receive_count=row["receive_count"], cleared_at=parse_ts(row["cleared_at"]),
+            labels=json.loads(row["labels"]), annotations=json.loads(row["annotations"]),
+        )
+
+    def get_alert(self, fingerprint: str) -> AlertRecord | None:
+        """One alert by fingerprint."""
+        rows = self.query("SELECT * FROM alerts WHERE fingerprint = ?", (fingerprint,))
+        return self._alert(rows[0]) if rows else None
+
+    def alerts(self, incident_id: str) -> list[AlertRecord]:
+        """Alerts attached to an incident."""
+        return [self._alert(r) for r in self.query(
+            "SELECT * FROM alerts WHERE incident_id = ? ORDER BY first_seen", (incident_id,))]
+
+    def add_alert(self, fingerprint: str, incident_id: str, *, alertname: str, status: str, starts_at: datetime,
+                  ends_at: datetime | None, labels: dict[str, str], annotations: dict[str, str]) -> None:
+        """Attach a newly seen alert to an incident."""
+        now = iso(utcnow())
+        with self.tx() as c:
+            c.execute(
+                "INSERT INTO alerts VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, NULL, ?, ?)",
+                (fingerprint, incident_id, alertname, status, iso(starts_at), iso(ends_at), now, now,
+                 json.dumps(labels, sort_keys=True), json.dumps(annotations, sort_keys=True)),
+            )
+
+    def touch_alert(self, fingerprint: str, *, status: str, ends_at: datetime | None,
+                    labels: dict[str, str], annotations: dict[str, str], cleared: bool) -> AlertRecord:
+        """Record a repeat delivery: bump the counter, refresh labels, set or clear ``cleared_at``."""
+        now = iso(utcnow())
+        with self.tx() as c:
+            c.execute(
+                "UPDATE alerts SET status = ?, ends_at = ?, last_seen = ?, receive_count = receive_count + 1,"
+                " labels = ?, annotations = ?,"
+                " cleared_at = CASE WHEN ? THEN COALESCE(cleared_at, ?) ELSE NULL END WHERE fingerprint = ?",
+                (status, iso(ends_at), now, json.dumps(labels, sort_keys=True), json.dumps(annotations, sort_keys=True),
+                 int(cleared), now, fingerprint),
+            )
+        alert = self.get_alert(fingerprint)
+        assert alert is not None
+        return alert
+
+    # -- evidence -------------------------------------------------------------------------
+
+    def save_evidence(self, bundle: EvidenceBundle) -> EvidenceBundle:
+        """Append a new immutable evidence bundle; returns it with ``evidence_id`` set."""
+        data = bundle.model_copy(update={"evidence_id": None, "mitigations": []}).model_dump_json()
+        with self.tx() as c:
+            cur = c.execute(
+                "INSERT INTO evidence (incident_id, created_at, verdict, data) VALUES (?, ?, ?, ?)",
+                (bundle.incident.id, iso(bundle.generated_at), bundle.verdict, data),
+            )
+        return bundle.model_copy(update={"evidence_id": int(cur.lastrowid)})
+
+    def _bundle(self, row: sqlite3.Row) -> EvidenceBundle:
+        bundle = EvidenceBundle.model_validate_json(row["data"]).model_copy(update={"evidence_id": row["id"]})
+        explained = self.query("SELECT data FROM explanations WHERE evidence_id = ? ORDER BY id DESC LIMIT 1", (row["id"],))
+        if explained:
+            bundle.analysis = Analysis.model_validate_json(explained[0]["data"])
+        return bundle
+
+    def save_explanation(self, evidence_id: int, analysis: Analysis) -> None:
+        """Attach a (later) explanation to saved evidence. The evidence itself is never changed."""
+        with self.tx() as c:
+            c.execute("INSERT INTO explanations (evidence_id, created_at, source, data) VALUES (?, ?, ?, ?)",
+                      (evidence_id, iso(utcnow()), analysis.source, analysis.model_dump_json()))
+
+    def latest_evidence(self, incident_id: str) -> EvidenceBundle | None:
+        """Newest evidence bundle for an incident, with its mitigation log attached."""
+        rows = self.query("SELECT * FROM evidence WHERE incident_id = ? ORDER BY id DESC LIMIT 1", (incident_id,))
+        if not rows:
+            return None
+        bundle = self._bundle(rows[0])
+        bundle.mitigations = self.mitigations(incident_id)
+        return bundle
+
+    def evidence(self, evidence_id: int) -> EvidenceBundle | None:
+        """One evidence bundle by id."""
+        rows = self.query("SELECT * FROM evidence WHERE id = ?", (evidence_id,))
+        return self._bundle(rows[0]) if rows else None
+
+    def evidence_history(self, incident_id: str) -> list[EvidenceBundle]:
+        """All evidence bundles for an incident, oldest first."""
+        return [self._bundle(r) for r in self.query(
+            "SELECT * FROM evidence WHERE incident_id = ? ORDER BY id", (incident_id,))]
+
+    # -- timeline -------------------------------------------------------------------------
+
+    def add_timeline(self, incident_id: str, kind: str, text: str, *, ts: datetime | None = None,
+                     author: str | None = None, data: dict[str, Any] | None = None) -> int:
+        """Append a timeline entry."""
+        with self.tx() as c:
+            cur = c.execute(
+                "INSERT INTO timeline (incident_id, ts, kind, text, author, data) VALUES (?, ?, ?, ?, ?, ?)",
+                (incident_id, iso(ts or utcnow()), kind, text, author, json.dumps(data or {}, default=str)),
+            )
+            return int(cur.lastrowid)
+
+    def timeline(self, incident_id: str, *, include_hidden: bool = True) -> list[TimelineEntry]:
+        """Timeline for one incident, oldest first."""
+        sql = "SELECT * FROM timeline WHERE incident_id = ?" + ("" if include_hidden else " AND hidden = 0")
+        return [
+            TimelineEntry(id=r["id"], incident_id=r["incident_id"], ts=parse_ts(r["ts"]), kind=r["kind"], text=r["text"],
+                          author=r["author"], hidden=bool(r["hidden"]), corrected=r["corrected"],
+                          data=json.loads(r["data"]))
+            for r in self.query(sql + " ORDER BY ts, id", (incident_id,))
+        ]
+
+    def edit_timeline(self, entry_id: int, *, hidden: bool | None = None, corrected: str | None = None) -> None:
+        """Hide or correct an entry; the original text is always kept."""
+        with self.tx() as c:
+            if hidden is not None:
+                c.execute("UPDATE timeline SET hidden = ? WHERE id = ?", (int(hidden), entry_id))
+            if corrected is not None:
+                c.execute("UPDATE timeline SET corrected = ? WHERE id = ?", (corrected or None, entry_id))
+
+    # -- mitigations ----------------------------------------------------------------------
+
+    def add_mitigation(self, incident_id: str, action: MitigationAction) -> None:
+        """Append a mitigation record (append-only)."""
+        with self.tx() as c:
+            c.execute("INSERT INTO mitigations (incident_id, ts, mode, data) VALUES (?, ?, ?, ?)",
+                      (incident_id, iso(action.timestamp), action.mode, action.model_dump_json()))
+
+    def mitigations(self, incident_id: str) -> list[MitigationAction]:
+        """Mitigation log, oldest first."""
+        return [MitigationAction.model_validate_json(r["data"]) for r in self.query(
+            "SELECT data FROM mitigations WHERE incident_id = ? ORDER BY id", (incident_id,))]
+
+    # -- audit ----------------------------------------------------------------------------
+
+    def audit(self, action: str, outcome: str, *, actor: str | None = None, incident_id: str | None = None,
+              **detail: Any) -> None:
+        """Append to the audit log (it can never be edited or deleted)."""
+        with self.tx() as c:
+            c.execute("INSERT INTO audit_log (ts, actor, action, incident_id, outcome, detail) VALUES (?, ?, ?, ?, ?, ?)",
+                      (iso(utcnow()), actor, action, incident_id, outcome, json.dumps(detail, default=str)))
+
+    def audit_entries(self, incident_id: str | None = None, limit: int = 500) -> list[AuditEntry]:
+        """Audit records, newest first."""
+        sql, params = "SELECT * FROM audit_log", ()
+        if incident_id:
+            sql, params = sql + " WHERE incident_id = ?", (incident_id,)
+        return [
+            AuditEntry(id=r["id"], ts=parse_ts(r["ts"]), actor=r["actor"], action=r["action"],
+                       incident_id=r["incident_id"], outcome=r["outcome"], detail=json.loads(r["detail"]))
+            for r in self.query(sql + " ORDER BY id DESC LIMIT ?", (*params, limit))
+        ]
+
+    # -- legacy import --------------------------------------------------------------------
+
+    def import_json_dir(self, directory: Path) -> int:
+        """Import ``<dir>/*.json`` evidence bundles from the old file layout. Files are never deleted."""
+        count = 0
+        for path in sorted(directory.glob("*.json")):
+            key = str(path.resolve())
+            if self.query("SELECT 1 FROM imports WHERE path = ?", (key,)):
+                continue
+            try:
+                bundle = EvidenceBundle.load(path)
+            except ValueError:
+                continue
+            if self.find_incident(bundle.incident.id) is None:
+                self.create_incident(bundle.incident, triage_status="complete", at=bundle.generated_at)
+                self.add_timeline(bundle.incident.id, "imported", f"Imported from {path.name}", ts=bundle.generated_at)
+                for m in bundle.mitigations:
+                    self.add_mitigation(bundle.incident.id, m)
+                legacy = bundle.model_copy(update={"mitigations": []})
+                if not legacy.verdict_reasons:
+                    # v1 bundles predate verdicts: keep their ranking, but never promote it to a likely cause
+                    legacy.verdict_reasons = ["imported from a version that did not compute verdicts; rerun triage"]
+                self.save_evidence(legacy)
+                count += 1
+            with self.tx() as c:
+                c.execute("INSERT OR IGNORE INTO imports VALUES (?, ?)", (key, iso(utcnow())))
+        return count

@@ -1,0 +1,289 @@
+"""One YAML configuration file for every integration, plus environment-variable overrides.
+
+Secrets are never stored here. Each integration names the *environment variable* that
+holds its token (``token_env``); the value is read at call time and never logged,
+saved or returned by the API. Unknown keys are rejected so typos are caught by
+``sre-kit doctor`` instead of being silently ignored.
+
+Lookup order for the file: ``--config``, ``$SRE_KIT_CONFIG``, ``./sre-kit.yaml``.
+With no file at all the defaults apply, which is enough for the dashboard and demo.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+
+from sre_kit.models import Severity
+
+#: Kubernetes object names (DNS-1123 subdomain, conservative).
+NAME_RE = re.compile(r"^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$")
+
+
+class ConfigError(ValueError):
+    """The configuration file is missing, unreadable or invalid."""
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Endpoint(_Model):
+    """An HTTP integration. ``token_env`` names the env var holding its bearer token."""
+
+    url: str | None = None
+    token_env: str | None = None
+    timeout_seconds: float = 10.0
+
+    def token(self) -> str | None:
+        """The token from the environment (never stored)."""
+        return os.environ.get(self.token_env) if self.token_env else None
+
+    @property
+    def configured(self) -> bool:
+        """True when a URL is set."""
+        return bool(self.url)
+
+
+class LLMSettings(_Model):
+    """Local or OpenAI-compatible model used only to explain scored evidence."""
+
+    enabled: bool = True
+    base_url: str = "http://localhost:11434/v1"
+    model: str = "llama3.2"
+    api_key_env: str | None = "SRE_KIT_LLM_API_KEY"
+    timeout_seconds: float = 30.0
+
+
+class BurnRateRule(_Model):
+    """Multi-window burn-rate threshold. The first rule (highest burn) that matches wins."""
+
+    severity: Severity
+    burn_rate: float
+    long_window: str | None = None
+    short_window: str | None = None
+
+
+#: SRE Workbook defaults for a 30-day SLO.
+DEFAULT_BURN_RULES = [
+    BurnRateRule(severity=Severity.PAGE, burn_rate=14.4, long_window="1h", short_window="5m"),
+    BurnRateRule(severity=Severity.PAGE, burn_rate=6.0, long_window="6h", short_window="30m"),
+    BurnRateRule(severity=Severity.TICKET, burn_rate=1.0, long_window="3d", short_window="6h"),
+]
+
+
+class AlertMappingConfig(_Model):
+    """How alerts are turned into incidents for a service."""
+
+    service_labels: list[str] = Field(default_factory=lambda: ["service", "app", "job", "app_kubernetes_io_name"])
+    #: ``label -> {value or glob -> service}``, e.g. ``{"slo": {"checkout-*": "checkout"}}``.
+    label_map: dict[str, dict[str, str]] = Field(default_factory=dict)
+    respect_severity_label: bool = True
+    burn_rate_rules: list[BurnRateRule] = Field(default_factory=lambda: list(DEFAULT_BURN_RULES))
+
+    def service_for(self, labels: dict[str, str]) -> str | None:
+        """The service an alert belongs to, or None when nothing matches."""
+        for key in self.service_labels:
+            if labels.get(key):
+                return labels[key]
+        for label, mapping in self.label_map.items():
+            value = labels.get(label)
+            if value is None:
+                continue
+            if value in mapping:
+                return mapping[value]
+            for pattern, service in mapping.items():
+                if fnmatch.fnmatchcase(value, pattern):
+                    return service
+        return None
+
+
+class ScaleLimits(_Model):
+    """Replica bounds for ``kubectl scale``."""
+
+    min_replicas: int = Field(default=1, ge=1)
+    max_replicas: int = Field(default=20, ge=1)
+
+
+class ServiceConfig(_Model):
+    """One service: where it runs, what may be rolled back, and how to query it."""
+
+    namespace: str = "default"
+    slo_target: float = Field(default=0.999, gt=0, lt=1)
+    argocd_apps: list[str] = Field(default_factory=list)
+    deployments: list[str] = Field(default_factory=list)
+    #: Argo Rollouts objects that may be aborted
+    rollouts: list[str] = Field(default_factory=list)
+    scale: ScaleLimits = Field(default_factory=ScaleLimits)
+    runbook_url: str | None = None
+    #: PromQL overrides per canonical series name (see ``adapters/prometheus.py``).
+    queries: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("namespace")
+    @classmethod
+    def _ns(cls, v: str) -> str:
+        if not NAME_RE.match(v):
+            raise ValueError(f"invalid namespace {v!r}")
+        return v
+
+    @field_validator("argocd_apps", "deployments", "rollouts")
+    @classmethod
+    def _names(cls, v: list[str]) -> list[str]:
+        for name in v:
+            if not NAME_RE.match(name):
+                raise ValueError(f"invalid name {name!r}")
+        return v
+
+
+class ExecutionConfig(_Model):
+    """Execution is off unless enabled here; every run still needs a fresh human approval."""
+
+    enabled: bool = False
+    kube_context: str | None = None
+    approval_ttl_seconds: int = Field(default=300, ge=30, le=300)
+    command_timeout_seconds: int = Field(default=300, ge=10, le=1800)
+    recovery_window_minutes: int = Field(default=5, ge=1, le=60)
+
+
+class ScanConfig(_Model):
+    """Folders the dashboard may scan for guardrail findings."""
+
+    paths: list[str] = Field(default_factory=list)
+
+
+class PollConfig(_Model):
+    """Background signal polling for fleet health."""
+
+    enabled: bool = True
+    interval_seconds: int = Field(default=60, ge=10)
+    open_incidents: bool = False  # open an incident when a polled signal fires and none is open
+
+
+class ServerConfig(_Model):
+    """Dashboard and webhook protection."""
+
+    webhook_token_env: str = "SRE_KIT_WEBHOOK_TOKEN"
+    dashboard_token_env: str = "SRE_KIT_DASHBOARD_TOKEN"
+    allowed_hosts: list[str] = Field(default_factory=list)
+    max_body_bytes: int = Field(default=1_048_576, ge=1024)
+
+    def webhook_token(self) -> str | None:
+        """Webhook bearer token from the environment."""
+        return os.environ.get(self.webhook_token_env) or None
+
+    def dashboard_token(self) -> str | None:
+        """Dashboard login token from the environment."""
+        return os.environ.get(self.dashboard_token_env) or None
+
+
+class Config(_Model):
+    """The whole configuration."""
+
+    prometheus: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_PROMETHEUS_TOKEN"))
+    argocd: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_ARGOCD_TOKEN"))
+    grafana: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_GRAFANA_TOKEN"))
+    llm: LLMSettings = Field(default_factory=LLMSettings)
+    alert_mapping: AlertMappingConfig = Field(default_factory=AlertMappingConfig)
+    services: dict[str, ServiceConfig] = Field(default_factory=dict)
+    execution: ExecutionConfig = Field(default_factory=ExecutionConfig)
+    scan: ScanConfig = Field(default_factory=ScanConfig)
+    poll: PollConfig = Field(default_factory=PollConfig)
+    server: ServerConfig = Field(default_factory=ServerConfig)
+    #: set at load time, never read from the file
+    source_path: str | None = Field(default=None, exclude=True)
+
+    def service(self, name: str) -> ServiceConfig | None:
+        """Configuration for ``name``, if any."""
+        return self.services.get(name)
+
+    def namespace_for(self, service: str, fallback: str = "default") -> str:
+        """Configured namespace for a service, else ``fallback``."""
+        svc = self.services.get(service)
+        return svc.namespace if svc else fallback
+
+    def owner_of_app(self, app: str) -> str | None:
+        """Service that lists ``app`` among its Argo CD apps."""
+        return next((name for name, s in self.services.items() if app in s.argocd_apps), None)
+
+    def owner_of_rollout(self, rollout: str, namespace: str) -> str | None:
+        """Service that lists the Argo Rollout ``rollout`` in ``namespace``."""
+        return next(
+            (n for n, s in self.services.items() if rollout in s.rollouts and s.namespace == namespace), None
+        )
+
+    def owner_of_deployment(self, deployment: str, namespace: str) -> str | None:
+        """Service that lists ``deployment`` in ``namespace``."""
+        return next(
+            (n for n, s in self.services.items() if deployment in s.deployments and s.namespace == namespace), None
+        )
+
+
+_ENV_OVERRIDES = {
+    "SRE_KIT_PROMETHEUS_URL": ("prometheus", "url"),
+    "SRE_KIT_ARGOCD_URL": ("argocd", "url"),
+    "SRE_KIT_GRAFANA_URL": ("grafana", "url"),
+    "SRE_KIT_LLM_BASE_URL": ("llm", "base_url"),
+    "SRE_KIT_LLM_MODEL": ("llm", "model"),
+    "SRE_KIT_LLM_TIMEOUT": ("llm", "timeout_seconds"),
+}
+
+
+def _apply_env(data: dict[str, Any]) -> dict[str, Any]:
+    for var, (section, key) in _ENV_OVERRIDES.items():
+        value = os.environ.get(var)
+        if value:
+            data.setdefault(section, {})[key] = value
+    if os.environ.get("SRE_KIT_NO_LLM") == "1":
+        data.setdefault("llm", {})["enabled"] = False
+    return data
+
+
+def config_path(explicit: str | Path | None = None) -> Path | None:
+    """The config file to load, or None when there is none."""
+    if explicit:
+        return Path(explicit)
+    env = os.environ.get("SRE_KIT_CONFIG")
+    if env:
+        return Path(env)
+    default = Path("sre-kit.yaml")
+    return default if default.is_file() else None
+
+
+def parse_config(data: dict[str, Any], *, source: str | None = None, env: bool = True) -> Config:
+    """Validate a config mapping, explaining problems in plain words."""
+    if not isinstance(data, dict):
+        raise ConfigError(f"{source or 'config'}: the top level must be a mapping of sections")
+    try:
+        cfg = Config.model_validate(_apply_env(data) if env else data)
+    except ValidationError as exc:
+        problems = []
+        for err in exc.errors():
+            where = ".".join(str(p) for p in err["loc"])
+            if err["type"] == "extra_forbidden":
+                hint = "unknown setting (typo? secrets must come from environment variables, not this file)"
+                problems.append(f"{where}: {hint}")
+            else:
+                problems.append(f"{where}: {err['msg']}")
+        raise ConfigError(f"{source or 'config'} is invalid:\n  " + "\n  ".join(problems)) from None
+    cfg.source_path = source
+    return cfg
+
+
+def load_config(path: str | Path | None = None) -> Config:
+    """Load the config file (if any) and apply environment overrides."""
+    resolved = config_path(path)
+    if resolved is None:
+        return parse_config({})
+    if not resolved.is_file():
+        raise ConfigError(f"config file not found: {resolved}")
+    try:
+        data = yaml.safe_load(resolved.read_text()) or {}
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"{resolved} is not valid YAML: {str(exc).splitlines()[0]}") from None
+    return parse_config(data, source=str(resolved))

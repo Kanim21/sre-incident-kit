@@ -17,7 +17,19 @@ Each candidate change is scored as::
 (0.5 for a plausible-but-secondary kind, upgraded to 1.0 when the diff mentions a
 class keyword), and ``service_match`` is 1.0 for the alerting service, else 0.3.
 
-Only the resulting compact :class:`EvidenceBundle` is sent to the LLM.
+A change is named as the *likely contributing change* only when a signal fired, its
+kind matches the fired failure class, and its score reaches ``min_likely_score``.
+Otherwise the verdict is "No likely change found" (or "Not enough data" when every
+check is unknown). Changes made after the symptoms began are listed separately and
+never ranked as causes.
+
+Missing data is never quiet: a check without the samples it needs reports
+``unknown`` with the reason. The one exception is an error series with no samples
+while total traffic was present: Prometheus returns nothing for a status code that
+never occurred, so that counts as zero errors.
+
+Only the resulting compact :class:`EvidenceBundle` is sent to the LLM, and only to
+explain it: the ranking and verdict are final before the LLM is called.
 """
 
 from __future__ import annotations
@@ -44,6 +56,7 @@ from sre_kit.models import (
     EvidenceBundle,
     FailureClass,
     Incident,
+    Measurements,
     MetricFrame,
     SignalReport,
 )
@@ -67,6 +80,10 @@ class TriageConfig:
     w_class: float = 0.50
     w_service: float = 0.15
     other_service_match: float = 0.3
+    min_likely_score: float = 0.6
+    #: slack for change timestamps recorded late; 0 = anything after the first bad sample is "later"
+    onset_grace_seconds: int = 0
+    later_changes_minutes: int = 60
 
     def __post_init__(self) -> None:
         if not 15 <= self.context_minutes <= 30:
@@ -119,23 +136,37 @@ def check_http_spike(
     name: str,
     failure_class: FailureClass,
 ) -> SignalReport:
-    """Check (a): error-rate spike in ``series`` relative to the baseline window."""
-    base = frame.mean(series, w.baseline_start, w.baseline_end)
-    obs = frame.mean(series, w.incident_start, w.incident_end)
+    """Check (a): error-rate spike in ``series`` relative to the baseline window.
+
+    A window with no error samples counts as zero errors only if total traffic had
+    samples in that window; with no traffic data either, the check is unknown.
+    """
     threshold = f">= {cfg.spike_ratio}x baseline and +{cfg.spike_min_delta_rps} rps"
-    if base is None or obs is None:
-        return SignalReport(name=name, failure_class=failure_class, fired=False, threshold=threshold,
-                            detail=f"no data for {series}")
+    notes: list[str] = []
+    values: list[float] = []
+    for label, start, end in (("baseline", w.baseline_start, w.baseline_end), ("incident", w.incident_start, w.incident_end)):
+        value = frame.mean(series, start, end)
+        if value is None:
+            if frame.mean(RPS, start, end) is None:
+                return SignalReport(name=name, failure_class=failure_class, state="unknown", threshold=threshold,
+                                    detail=f"no {series} or traffic samples in the {label} window")
+            value = 0.0
+            notes.append(f"no {series} series in the {label} window while traffic was present: counted as 0")
+        values.append(value)
+    base, obs = values
     fired = obs >= base * cfg.spike_ratio and (obs - base) >= cfg.spike_min_delta_rps
-    ratio = obs / base if base > 0 else float("inf")
+    ratio = f"{obs / base:.1f}x" if base > 0 else ("new errors" if obs > 0 else "no errors")
+    detail = f"{series} {base:.2f} -> {obs:.2f} rps ({ratio})"
+    if notes:
+        detail += "; " + "; ".join(notes)
     return SignalReport(
         name=name,
         failure_class=failure_class,
-        fired=fired,
+        state="fired" if fired else "quiet",
         baseline=_r(base),
         observed=_r(obs),
         threshold=threshold,
-        detail=f"{series} {base:.2f} -> {obs:.2f} rps ({ratio:.1f}x)",
+        detail=detail,
     )
 
 
@@ -151,8 +182,9 @@ def check_saturation(frame: MetricFrame, w: AnalysisWindows, cfg: TriageConfig) 
         if peak is not None and base is not None:
             peaks.append((series, base, peak))
     if not peaks or rps_base is None or rps_obs is None or rps_base <= 0:
-        return SignalReport(name="saturation_shift", failure_class=FailureClass.SATURATION, fired=False,
-                            threshold=threshold, detail="no saturation or traffic data")
+        missing = "CPU/memory limit ratio" if not peaks else "traffic"
+        return SignalReport(name="saturation_shift", failure_class=FailureClass.SATURATION, state="unknown",
+                            threshold=threshold, detail=f"no {missing} samples, so saturation cannot be judged")
     series, base, peak = max(peaks, key=lambda p: p[2])
     traffic_delta = rps_obs / rps_base - 1
     saturated = peak >= cfg.saturation_threshold and base < cfg.saturation_threshold
@@ -164,7 +196,7 @@ def check_saturation(frame: MetricFrame, w: AnalysisWindows, cfg: TriageConfig) 
     return SignalReport(
         name="saturation_shift",
         failure_class=FailureClass.SATURATION,
-        fired=saturated and traffic_flat,
+        state="fired" if saturated and traffic_flat else "quiet",
         baseline=_r(base),
         observed=_r(peak),
         threshold=threshold,
@@ -178,13 +210,13 @@ def check_canary(frame: MetricFrame, w: AnalysisWindows, cfg: TriageConfig) -> S
     canary = frame.mean(CANARY_ERR, w.incident_start, w.incident_end)
     stable = frame.mean(BASELINE_ERR, w.incident_start, w.incident_end)
     if canary is None or stable is None:
-        return SignalReport(name="canary_divergence", failure_class=FailureClass.CANARY, fired=False,
-                            threshold=threshold, detail="no canary/stable split in metrics")
+        return SignalReport(name="canary_divergence", failure_class=FailureClass.CANARY, state="unknown",
+                            threshold=threshold, detail="no canary/stable split in metrics (no canary running, or not labeled)")
     fired = canary > stable * cfg.canary_ratio and canary >= cfg.canary_min_error
     return SignalReport(
         name="canary_divergence",
         failure_class=FailureClass.CANARY,
-        fired=fired,
+        state="fired" if fired else "quiet",
         baseline=_r(stable),
         observed=_r(canary),
         threshold=threshold,
@@ -220,17 +252,20 @@ def score_candidates(
     incident: Incident,
     signals: list[SignalReport],
     cfg: TriageConfig,
+    *,
+    cutoff: datetime | None = None,
 ) -> list[CandidateScore]:
-    """Check (b) + scoring: rank changes in the lookback window before the alert."""
+    """Check (b) + scoring: rank changes in the lookback window before ``cutoff`` (default: the alert)."""
+    cutoff = cutoff or incident.started_at
     lookback = timedelta(minutes=cfg.change_lookback_minutes)
     fired = [s.failure_class for s in signals if s.fired]
     scored: list[CandidateScore] = []
     for change in changes:
         delta = incident.started_at - change.timestamp
-        if delta < timedelta(0) or delta > lookback:
+        if change.timestamp > cutoff or delta > lookback:
             continue
         minutes = delta.total_seconds() / 60
-        proximity = 1 - minutes / cfg.change_lookback_minutes
+        proximity = max(0.0, min(1.0, 1 - minutes / cfg.change_lookback_minutes))
         best, best_class, best_reason = 0.0, None, None
         for fc in fired:
             value, reason = class_match(change, fc)
@@ -260,6 +295,86 @@ def score_candidates(
     return scored
 
 
+_SPIKE_SERIES = {"http_401_403_spike": AUTH_ERRORS, "http_502_503_spike": EDGE_ERRORS}
+
+
+def estimate_onset(frame: MetricFrame, w: AnalysisWindows, signals: list[SignalReport], cfg: TriageConfig) -> datetime | None:
+    """Earliest sample in the incident window where a fired error signal crossed its threshold."""
+    onsets: list[datetime] = []
+    for sig in signals:
+        series = _SPIKE_SERIES.get(sig.name)
+        if not sig.fired or series is None or sig.baseline is None:
+            continue
+        values = frame.series.get(series) or []
+        for i, v in enumerate(values):
+            ts = frame.start + timedelta(seconds=i * frame.step_seconds)
+            if not w.incident_start <= ts < w.incident_end:
+                continue
+            if v is not None and v >= sig.baseline * cfg.spike_ratio and v - sig.baseline >= cfg.spike_min_delta_rps:
+                onsets.append(ts)
+                break
+    return min(onsets) if onsets else None
+
+
+def decide_verdict(signals: list[SignalReport], candidates: list[CandidateScore],
+                   cfg: TriageConfig) -> tuple[str, str | None, list[str]]:
+    """The deterministic verdict: a likely change only with a fired signal, a matching kind and a minimum score."""
+    fired = [s for s in signals if s.fired]
+    unknown = [s for s in signals if s.unknown]
+    if not fired:
+        if signals and len(unknown) == len(signals):
+            return "not_enough_data", None, ["every check is unknown: " + "; ".join(f"{s.name}: {s.detail}" for s in unknown)]
+        reasons = ["no signal fired, so no change can be tied to a symptom"]
+        if unknown:
+            reasons.append("could not check: " + ", ".join(s.name for s in unknown))
+        return "no_likely_change", None, reasons
+    matching = [c for c in candidates if c.matched_class is not None]
+    if not candidates:
+        return "no_likely_change", None, ["no change events in the lookback window before onset"]
+    if not matching:
+        return "no_likely_change", None, [
+            "fired: " + ", ".join(s.name for s in fired),
+            "no change in the lookback window has a kind that matches the fired failure class",
+        ]
+    best = matching[0]
+    if best.score < cfg.min_likely_score:
+        return "no_likely_change", None, [
+            f"best matching change {best.change.id} scores {best.score:.2f}, below the minimum {cfg.min_likely_score:.2f}",
+        ]
+    return "likely_change", best.change.id, [
+        f"{best.change.id}: {'; '.join(best.reasons)}; score {best.score:.2f} >= {cfg.min_likely_score:.2f}",
+    ]
+
+
+def measure(frame: MetricFrame, w: AnalysisWindows, signals: list[SignalReport]) -> Measurements:
+    """Failed and total requests in the incident window, from the metrics themselves."""
+    step = frame.step_seconds
+    notes: list[str] = []
+
+    def total(name: str) -> float | None:
+        values = [v for i, v in enumerate(frame.series.get(name) or [])
+                  if v is not None and w.incident_start <= frame.start + timedelta(seconds=i * step) < w.incident_end]
+        return sum(values) * step if values else None
+
+    total_requests = total(RPS)
+    error_series = [_SPIKE_SERIES[s.name] for s in signals if s.fired and s.name in _SPIKE_SERIES]
+    failed: float | None = None
+    if error_series and total_requests is not None:
+        failed = sum(total(name) or 0.0 for name in error_series)
+    elif not error_series:
+        notes.append("no fired error signal, so failed requests were not counted")
+    else:
+        notes.append("no traffic samples in the incident window")
+    return Measurements(
+        total_requests=round(total_requests, 1) if total_requests is not None else None,
+        failed_requests=round(failed, 1) if failed is not None else None,
+        error_ratio=round(failed / total_requests, 5) if failed is not None and total_requests else None,
+        baseline_rps=_r(frame.mean(RPS, w.baseline_start, w.baseline_end), 2),
+        window_minutes=(w.incident_end - w.incident_start).total_seconds() / 60,
+        notes=notes,
+    )
+
+
 def triage(
     incident: Incident,
     metrics: MetricsSource,
@@ -270,18 +385,66 @@ def triage(
 ) -> EvidenceBundle:
     """Assemble the evidence bundle for an incident and attach an analysis.
 
-    With ``llm=None`` the analysis is deterministic; otherwise the LLM summarizes the
-    compact bundle and any failure falls back to the deterministic analysis.
+    If the metrics source fails, every check is reported unknown with the reason and
+    ``triage_error`` is set; change events are still listed so a person can see them.
+    With ``llm=None`` the analysis is deterministic; otherwise the LLM explains the
+    already-final verdict and any failure falls back to the deterministic text.
     """
     cfg = cfg or TriageConfig()
     windows = compute_windows(incident.started_at, cfg)
     start, end = covering_range(windows.baseline_start, windows.incident_end)
-    frame = metrics.fetch(incident.service, incident.namespace, start, end)
+    triage_error: str | None = None
+    try:
+        frame = metrics.fetch(incident.service, incident.namespace, start, end)
+    except Exception as exc:  # noqa: BLE001 - any metrics failure must degrade to "unknown", not lose the incident
+        triage_error = f"Prometheus query failed: {type(exc).__name__}: {exc}"
+        frame = MetricFrame(service=incident.service, start=start, series={})
     signals = run_checks(frame, windows, cfg)
-    candidates_in_range = changes.between(
-        incident.started_at - timedelta(minutes=cfg.change_lookback_minutes), incident.started_at
+    if triage_error:
+        for sig in signals:
+            sig.detail = f"metrics unavailable ({triage_error})"
+    onset = estimate_onset(frame, windows, signals, cfg)
+    cutoff = min(incident.started_at, onset + timedelta(seconds=cfg.onset_grace_seconds)) if onset else incident.started_at
+    in_range = changes.between(
+        incident.started_at - timedelta(minutes=cfg.change_lookback_minutes),
+        max(windows.incident_end, incident.started_at + timedelta(minutes=cfg.later_changes_minutes)),
     )
-    candidates = score_candidates(candidates_in_range, incident, signals, cfg)
-    bundle = EvidenceBundle(incident=incident, windows=windows, signals=signals, candidates=candidates)
+    candidates = score_candidates(in_range, incident, signals, cfg, cutoff=cutoff)
+    later = sorted((c for c in in_range if c.timestamp > cutoff), key=lambda c: c.timestamp)
+    verdict, likely, reasons = decide_verdict(signals, candidates, cfg)
+    if onset:
+        reasons.append(f"symptoms began at {onset:%H:%M}Z (first sample over threshold)")
+    if later:
+        reasons.append(f"{len(later)} change(s) made after symptoms began are listed separately and cannot be the cause")
+    bundle = EvidenceBundle(
+        incident=incident,
+        windows=windows,
+        signals=signals,
+        candidates=candidates,
+        verdict=verdict,  # type: ignore[arg-type]
+        verdict_reasons=reasons,
+        likely_change_id=likely,
+        later_changes=later,
+        measurements=measure(frame, windows, signals).model_copy(update={"onset_at": onset}),
+        triage_error=triage_error,
+    )
     bundle.analysis = llm.analyze(bundle) if llm else deterministic_analysis(bundle)
+    return bundle
+
+
+def failed_bundle(incident: Incident, cfg: TriageConfig, reason: str) -> EvidenceBundle:
+    """Evidence for a triage run that crashed: every check unknown, no ranking, the reason kept."""
+    windows = compute_windows(incident.started_at, cfg)
+    signals = [
+        SignalReport(name=name, failure_class=fc, state="unknown", threshold="-", detail=f"not checked ({reason})")
+        for name, fc in (
+            ("http_401_403_spike", FailureClass.AUTH),
+            ("http_502_503_spike", FailureClass.EDGE),
+            ("saturation_shift", FailureClass.SATURATION),
+            ("canary_divergence", FailureClass.CANARY),
+        )
+    ]
+    bundle = EvidenceBundle(incident=incident, windows=windows, signals=signals, candidates=[],
+                            verdict="not_enough_data", verdict_reasons=[reason], triage_error=reason)
+    bundle.analysis = deterministic_analysis(bundle)
     return bundle

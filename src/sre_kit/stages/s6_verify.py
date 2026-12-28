@@ -2,8 +2,10 @@
 
 Synthesizes failure scenarios (alert payload + change markers with decoys + metrics),
 replays each through Stage 1 (webhook parse), Stage 2 (correlator) and Stage 3
-(rollback plan, dry-run only), and asserts that the right culprit ranks #1 with the
-right failure class and rollback command. Nothing touches a cluster.
+(rollback plan, dry-run only), and asserts the verdict: the right likely change with
+the right failure class and rollback command, or, for the "nothing to blame"
+scenarios, that no change is named and no rollback is suggested. These are logic
+replays on synthetic data; nothing touches a cluster.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from typing import Any
 
 from sre_kit.adapters.changes import ChangeStore
 from sre_kit.adapters.prometheus import FixtureMetricsSource
+from sre_kit.config import Config, ScaleLimits, ServiceConfig
 from sre_kit.llm import LLMClient
 from sre_kit.models import (
     AUTH_ERRORS,
@@ -48,10 +51,19 @@ class Scenario:
     burn_rate: float
     changes: list[ChangeEvent]
     frame: MetricFrame
-    expected_culprit: str
-    expected_class: FailureClass
-    expected_command: str
+    #: None for "nothing to blame" scenarios: no change may be named
+    expected_culprit: str | None
+    expected_class: FailureClass | None
+    expected_command: str | None
     expected_severity: Severity = Severity.PAGE
+    expected_verdict: str = "likely_change"
+    group: str = "replay"
+    labels: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def negative(self) -> bool:
+        """A scenario where the correct answer is "No likely change found"."""
+        return self.expected_culprit is None
 
     def alert(self) -> dict[str, Any]:
         """Alertmanager webhook payload for this scenario."""
@@ -68,6 +80,7 @@ class Scenario:
                         "namespace": "shop",
                         "burn_rate": str(self.burn_rate),
                         "long_window": "1h" if self.burn_rate >= 14.4 else "6h",
+                        **self.labels,
                     },
                     "annotations": {"summary": f"GameDay: {self.title}"},
                     "startsAt": T0.isoformat(),
@@ -100,7 +113,7 @@ def synth_frame(
     service: str,
     *,
     seed: int,
-    onset_min_before_alert: int = 8,
+    onset_min_before_alert: int = 2,
     after: dict[str, float] | None = None,
 ) -> MetricFrame:
     """Build 60 one-minute samples (T0-45m .. T0+15m) with a step change at onset.
@@ -127,6 +140,20 @@ def _change(cid: str, minutes: float, source: str, service: str, kind: ChangeKin
             rollback: str | None = None, **metadata: str) -> ChangeEvent:
     return ChangeEvent(id=cid, timestamp=T0 - timedelta(minutes=minutes), source=source, service=service,
                        kind=kind, diff_summary=diff, rollback_command=rollback, metadata=metadata)
+
+
+def gameday_config() -> Config:
+    """Service and object names used by the scenarios (rollback commands must match them)."""
+    def svc(apps: list[str], deployments: list[str] | None = None, rollouts: list[str] | None = None) -> ServiceConfig:
+        return ServiceConfig(namespace="shop", argocd_apps=apps, deployments=deployments or [], rollouts=rollouts or [],
+                             scale=ScaleLimits(min_replicas=2, max_replicas=12))
+    return Config(services={
+        "checkout": svc(["checkout", "checkout-secrets"], ["checkout"]),
+        "storefront": svc(["storefront", "storefront-ingress", "storefront-secrets"]),
+        "catalog": svc(["catalog-secrets"], ["catalog"]),
+        "search": svc(["search"], ["search"], ["search"]),
+        "payments": svc(["payments"]),
+    })
 
 
 def scenarios() -> list[Scenario]:
@@ -176,6 +203,8 @@ def scenarios() -> list[Scenario]:
             service="catalog",
             burn_rate=6.0,
             expected_severity=Severity.TICKET,
+            # omni-obs labels its 6x/6h alert a ticket; the label must win over the computed page
+            labels={"severity": "ticket"},
             changes=[
                 _change("gd-sat-deploy", 20, "kubectl", "catalog", ChangeKind.DEPLOY,
                         "catalog:v2.9.0 raises in-process cache 256Mi -> 1Gi",
@@ -184,7 +213,7 @@ def scenarios() -> list[Scenario]:
                 _change("gd-sat-secret", 9, "argocd", "catalog", ChangeKind.SECRET, "rotate catalog search api key",
                         app="catalog-secrets", namespace="shop", previous_history_id="3"),
             ],
-            frame=synth_frame("catalog", seed=3, onset_min_before_alert=6, after={MEM_RATIO: 0.985}),
+            frame=synth_frame("catalog", seed=3, onset_min_before_alert=1, after={MEM_RATIO: 0.985}),
             expected_culprit="gd-sat-deploy",
             expected_class=FailureClass.SATURATION,
             expected_command="kubectl rollout undo deployment/catalog -n shop --to-revision=13",
@@ -205,13 +234,31 @@ def scenarios() -> list[Scenario]:
             expected_class=FailureClass.CANARY,
             expected_command="kubectl argo rollouts abort search -n shop",
         ),
+        Scenario(
+            key="nothing-to-blame-healthy",
+            title="healthy metrics plus an unrelated flag: nothing to blame",
+            service="checkout",
+            burn_rate=14.4,
+            group="must-not-blame",
+            changes=[
+                _change("gd-quiet-flag", 5, "feature_flag", "checkout", ChangeKind.FEATURE_FLAG,
+                        "flag new-checkout-banner 0% -> 10%"),
+            ],
+            frame=synth_frame("checkout", seed=5),
+            expected_culprit=None,
+            expected_class=None,
+            expected_command=None,
+            expected_verdict="no_likely_change",
+        ),
     ]
 
 
-def run_scenario(sc: Scenario, *, llm: LLMClient | None = None, cfg: TriageConfig | None = None) -> ScenarioResult:
+def run_scenario(sc: Scenario, *, llm: LLMClient | None = None, cfg: TriageConfig | None = None,
+                 config: Config | None = None) -> ScenarioResult:
     """Replay one scenario through Stages 1-3 (dry-run) and compare with expectations."""
+    config = config or gameday_config()
     errors: list[str] = []
-    incidents = actionable(parse_webhook(sc.alert()))
+    incidents = actionable(parse_webhook(sc.alert(), config=config))
     s1_ok = len(incidents) == 1 and incidents[0].service == sc.service and incidents[0].severity is sc.expected_severity
     if not s1_ok:
         errors.append(f"S1: expected one {sc.expected_severity.value} incident for {sc.service}, got {incidents}")
@@ -223,17 +270,23 @@ def run_scenario(sc: Scenario, *, llm: LLMClient | None = None, cfg: TriageConfi
         bundle = triage(incidents[0], FixtureMetricsSource(sc.frame), store, llm=llm, cfg=cfg)
     finally:
         store.close()
-    top = bundle.top
-    ranked_first = top.change.id if top else None
-    failure_class = bundle.analysis.failure_class if bundle.analysis else None
-    s2_ok = ranked_first == sc.expected_culprit and failure_class is sc.expected_class
+    likely = bundle.likely_change_id
+    likely_cand = bundle.likely
+    failure_class = likely_cand.matched_class if likely_cand else None
+    s2_ok = (bundle.verdict == sc.expected_verdict and likely == sc.expected_culprit
+             and failure_class == sc.expected_class)
     if not s2_ok:
-        errors.append(f"S2: expected {sc.expected_culprit}/{sc.expected_class.value}, got {ranked_first}/{failure_class}")
-    plan = plan_rollback(bundle, ranked_first)
+        got_class = failure_class.value if failure_class else None
+        want_class = sc.expected_class.value if sc.expected_class else None
+        errors.append(f"S2: expected {sc.expected_verdict} {sc.expected_culprit}/{want_class}, "
+                      f"got {bundle.verdict} {likely}/{got_class} ({'; '.join(bundle.verdict_reasons)})")
+    plan = plan_rollback(bundle, config=config)
     s3_ok = plan.command == sc.expected_command
+    if sc.negative and s3_ok and "No likely change found" not in plan.reason and "Not enough data" not in plan.reason:
+        s3_ok = False
     if not s3_ok:
         errors.append(f"S3: expected {sc.expected_command!r}, got {plan.command!r} ({plan.reason})")
-    return ScenarioResult(sc, s1_ok, s2_ok, s3_ok, ranked_first, failure_class, plan.command, bundle, errors)
+    return ScenarioResult(sc, s1_ok, s2_ok, s3_ok, likely, failure_class, plan.command, bundle, errors)
 
 
 def run_gameday(selected: list[str] | None = None, *, llm: LLMClient | None = None) -> list[ScenarioResult]:

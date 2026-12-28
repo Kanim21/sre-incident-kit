@@ -1,6 +1,8 @@
 """``sre-kit``: Typer CLI covering Stages 1-6.
 
-Every stage accepts ``--demo`` to run on bundled fixtures with no external services.
+Every stage accepts ``--demo`` to run on bundled fixtures with no external services;
+demo mode uses its own database and never executes anything. Live state lives in the
+SQLite incident store under ``--state-dir`` (default ``$SRE_KIT_HOME`` or ``./.sre-kit``).
 """
 
 from __future__ import annotations
@@ -25,17 +27,18 @@ from sre_kit.adapters.changes import (
     load_changes_file,
     sync,
 )
-from sre_kit.adapters.prometheus import MetricsSource, PrometheusMetricsSource
-from sre_kit.demo import demo_alert, demo_metrics, demo_store
+from sre_kit.demo import demo_alert
 from sre_kit.llm import LLMClient
 from sre_kit.models import EvidenceBundle, utcnow
-from sre_kit.paths import fixtures_dir, incidents_dir, state_dir
-from sre_kit.stages.s1_detect import actionable, handle_webhook, parse_webhook
-from sre_kit.stages.s2_triage import TriageConfig, triage as run_triage
-from sre_kit.stages.s3_mitigate import plan_rollback, run_mitigation
+from sre_kit.paths import fixtures_dir, state_dir
+from sre_kit.runtime import Runtime, is_loopback
+from sre_kit.stages.s1_detect import actionable, ingest_webhook, parse_webhook, triage_incident
+from sre_kit.stages.s2_triage import TriageConfig
+from sre_kit.stages.s3_mitigate import execution_argv, execution_blockers, plan_rollback, run_mitigation
 from sre_kit.stages.s4_learn import write_postmortem
 from sre_kit.stages.s5_prevent import Level, exit_code, scan
 from sre_kit.stages.s6_verify import run_gameday
+from sre_kit.store import IncidentRecord
 
 app = typer.Typer(help="AI-assisted SRE incident handling: detect, triage, mitigate, learn, prevent, verify.",
                   no_args_is_help=True, add_completion=False)
@@ -43,72 +46,108 @@ changes_app = typer.Typer(help="Manage the SQLite change-event store.", no_args_
 app.add_typer(changes_app, name="changes")
 console = Console()
 
-DemoOpt = Annotated[bool, typer.Option("--demo", help="Use bundled fixtures (no external services).")]
+DemoOpt = Annotated[bool, typer.Option("--demo", help="Use bundled fixtures and the demo database (never executes).")]
 StateOpt = Annotated[Optional[Path], typer.Option("--state-dir", help="State directory [default: $SRE_KIT_HOME or ./.sre-kit]")]
-NoLLMOpt = Annotated[bool, typer.Option("--no-llm", help="Skip the LLM; use the deterministic analysis.")]
+ConfigOpt = Annotated[Optional[Path], typer.Option("--config", help="Config file [default: $SRE_KIT_CONFIG or ./sre-kit.yaml]")]
+NoLLMOpt = Annotated[bool, typer.Option("--no-llm", help="Skip the LLM; use the template explanation.")]
 PromOpt = Annotated[Optional[str], typer.Option("--prometheus-url", envvar="SRE_KIT_PROMETHEUS_URL",
                                                 help="Prometheus / Thanos Query base URL (live mode).")]
 ContextOpt = Annotated[int, typer.Option("--context-minutes", min=15, max=30, help="Incident window length.")]
-IncidentOpt = Annotated[Optional[Path], typer.Option("--incident", help="Saved incident JSON (default with --demo: the demo incident).")]
+IncidentOpt = Annotated[Optional[str], typer.Option(
+    "--incident", help="Incident id, or an old incident JSON file (default with --demo: the demo incident).")]
 
 
 def _die(msg: str, code: int = 2) -> None:
-    console.print(f"[red]error:[/] {msg}")
+    console.print(f"[red]error:[/] {esc(msg)}")
     raise typer.Exit(code)
 
 
-def _sources(demo: bool, state: Path, prometheus_url: str | None) -> tuple[MetricsSource, ChangeStore]:
+def _runtime(demo: bool, state: Path | None, config: Path | None = None, *, no_llm: bool = False,
+             prometheus_url: str | None = None, need_metrics: bool = False) -> Runtime:
+    from sre_kit.config import ConfigError
+
+    try:
+        rt = Runtime.open(demo=demo, state=state, config_path=config, no_llm=no_llm, prometheus_url=prometheus_url)
+    except ConfigError as exc:
+        _die(str(exc))
+        raise
     if demo:
-        return demo_metrics(), demo_store(state)
-    if not prometheus_url:
-        _die("live mode needs --prometheus-url (or SRE_KIT_PROMETHEUS_URL); or pass --demo")
-    return PrometheusMetricsSource(prometheus_url, token=os.environ.get("SRE_KIT_PROMETHEUS_TOKEN")), ChangeStore(state / "changes.db")
-
-
-def _llm(no_llm: bool) -> LLMClient | None:
-    return None if no_llm else LLMClient()
+        console.print("[bold black on yellow] DEMO [/] fixture data, demo database; nothing can be executed")
+    if need_metrics and not rt.metrics_configured:
+        rt.close()
+        _die("live mode needs --prometheus-url (or SRE_KIT_PROMETHEUS_URL, or prometheus.url in the config); or pass --demo")
+    return rt
 
 
 def _payload(path: Path | None, demo: bool) -> dict:
     if path:
-        return json.loads(path.read_text())
+        try:
+            return json.loads(path.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            _die(f"cannot read {path}: {exc}")
     if demo:
         return demo_alert()
     _die("pass an Alertmanager webhook JSON file, or --demo")
     raise AssertionError  # unreachable
 
 
-def _incident_path(incident: Path | None, demo: bool, state: Path, no_llm: bool = True) -> Path:
-    """Resolve the incident file; in demo mode create it by running triage if missing."""
-    if incident:
-        if not incident.is_file():
-            _die(f"incident file not found: {incident}")
-        return incident
-    if not demo:
-        _die("pass --incident PATH, or --demo")
-    [inc] = actionable(parse_webhook(demo_alert()))
-    path = incidents_dir(state) / f"{inc.id}.json"
-    if not path.exists():
-        console.print("[dim]demo incident not found; running triage first[/]")
-        with demo_store(state) as store:
-            run_triage(inc, demo_metrics(), store, llm=_llm(no_llm)).save(incidents_dir(state))
-    return path
+def _ensure_triaged(rt: Runtime, rec: IncidentRecord, cfg: TriageConfig | None = None) -> EvidenceBundle:
+    bundle = rt.store.latest_evidence(rec.id)
+    if bundle is None:
+        console.print("[dim]no evidence yet; running triage first[/]")
+        triage_incident(rt.store, rec.id, rt.metrics(), rt.changes(), llm=rt.llm(), cfg=cfg, config=rt.config)
+        bundle = rt.store.latest_evidence(rec.id)
+    if bundle is None:
+        _die(f"{rec.id}: triage produced no evidence ({rec.triage_error or 'see the timeline'})")
+    assert bundle is not None
+    return bundle
 
 
-def _print_bundle(bundle: EvidenceBundle) -> None:
+def _resolve_incident(rt: Runtime, ref: str | None) -> IncidentRecord:
+    """An incident by id or old JSON file; in demo mode default to the demo incident."""
+    if ref:
+        rec = rt.store.find_incident(ref)
+        if rec:
+            return rec
+        path = Path(ref)
+        if path.is_file():
+            try:
+                bundle = EvidenceBundle.load(path)
+            except ValueError as exc:
+                _die(f"{path} is not an incident file: {exc}")
+                raise
+            rt.store.import_json_dir(path.parent)
+            found = rt.store.find_incident(bundle.incident.id)
+            if found:
+                return found
+        _die(f"incident not found: {ref}")
+    if not rt.demo:
+        _die("pass --incident ID, or --demo")
+    ingest_webhook(demo_alert(), rt.store, config=rt.config)
+    [inc] = actionable(parse_webhook(demo_alert(), config=rt.config))
+    return rt.store.get_incident(inc.id)
+
+
+def _print_bundle(bundle: EvidenceBundle, rec: IncidentRecord | None = None) -> None:
     inc = bundle.incident
+    sev = inc.severity.value
+    if inc.computed_severity and inc.computed_severity is not inc.severity:
+        sev += f" (label; burn rate says {inc.computed_severity.value})"
     console.print(Panel.fit(
-        f"[bold]{inc.id}[/]  service=[cyan]{inc.service}[/]  severity=[bold red]{inc.severity.value}[/]  "
+        f"[bold]{esc(inc.id)}[/]  service=[cyan]{esc(inc.service)}[/]  severity=[bold red]{esc(sev)}[/]  "
         f"burn={inc.burn_rate or '?'}x  alert={inc.started_at:%Y-%m-%d %H:%M}Z\n"
         f"baseline {bundle.windows.baseline_start:%H:%M}-{bundle.windows.baseline_end:%H:%M}Z, "
         f"incident {bundle.windows.incident_start:%H:%M}-{bundle.windows.incident_end:%H:%M}Z",
         title="Incident"))
+    if bundle.triage_error:
+        console.print(f"[bold yellow]Triage incomplete:[/] {esc(bundle.triage_error)}")
     sig = Table(title="Deterministic checks", show_lines=False)
-    for col in ("check", "fired", "baseline", "observed", "detail"):
+    for col in ("check", "state", "baseline", "observed", "detail"):
         sig.add_column(col)
+    style = {"fired": "[bold red]FIRED[/]", "quiet": "quiet", "unknown": "[yellow]UNKNOWN[/]"}
     for s in bundle.signals:
-        sig.add_row(s.name, "[bold red]YES[/]" if s.fired else "no",
-                    "-" if s.baseline is None else str(s.baseline), "-" if s.observed is None else str(s.observed), esc(s.detail))
+        sig.add_row(s.name, style[s.state], "-" if s.baseline is None else str(s.baseline),
+                    "-" if s.observed is None else str(s.observed), esc(s.detail))
     console.print(sig)
     cand = Table(title="Ranked candidate changes")
     for col in ("#", "change", "kind", "service", "min before", "score", "why"):
@@ -117,13 +156,23 @@ def _print_bundle(bundle: EvidenceBundle) -> None:
         cand.add_row(str(c.rank), esc(c.change.id), c.change.kind.value, esc(c.change.service),
                      f"{c.minutes_before_alert:.0f}", f"{c.score:.2f}", esc("; ".join(c.reasons[1:])))
     console.print(cand)
+    if bundle.later_changes:
+        later = Table(title="Changes made after symptoms began (not ranked)")
+        for col in ("time", "change", "kind", "service"):
+            later.add_column(col)
+        for c in bundle.later_changes:
+            later.add_row(f"{c.timestamp:%H:%M}Z", esc(c.id), c.kind.value, esc(c.service))
+        console.print(later)
+    verdict = f"[bold]{bundle.verdict_text}[/]" + (f": [bold]{esc(bundle.likely_change_id)}[/]" if bundle.likely_change_id else "")
+    verdict += "".join(f"\n- {esc(r)}" for r in bundle.verdict_reasons)
+    console.print(Panel(verdict, title="Verdict (deterministic)"))
     a = bundle.analysis
     if a:
-        body = (f"culprit: [bold]{esc(str(a.culprit_change_id))}[/]\nfailure class: [bold]{a.failure_class.value}[/]   "
-                f"confidence: [bold]{a.confidence}[/]\n{esc(a.confidence_rationale)}\n\n"
-                f"verify: [green]{esc(a.next_verification_command)}[/]")
+        label = f"LLM, {a.model}" if a.source == "llm" else "template"
+        body = (f"failure class: [bold]{a.failure_class.value}[/]   confidence: [bold]{a.confidence}[/]\n"
+                f"{esc(a.confidence_rationale)}\n\nverify (read-only): [green]{esc(a.next_verification_command)}[/]")
         body += "".join(f"\n[yellow]note:[/] {esc(n)}" for n in a.notes)
-        console.print(Panel(body, title=f"Analysis ({a.source}{' / ' + a.model if a.model else ''})"))
+        console.print(Panel(body, title=f"Explanation ({label})"))
 
 
 @app.command()
@@ -131,57 +180,81 @@ def detect(
     payload: Annotated[Optional[Path], typer.Argument(help="Alertmanager webhook JSON file.")] = None,
     demo: DemoOpt = False,
     state_dir_: StateOpt = None,
+    config: ConfigOpt = None,
     no_llm: NoLLMOpt = False,
     prometheus_url: PromOpt = None,
     context_minutes: ContextOpt = 20,
 ) -> None:
-    """Stage 1: parse a burn-rate webhook and auto-run triage for page/ticket alerts."""
-    state = state_dir(state_dir_)
+    """Stage 1: save the alerts in a webhook, then triage new page/ticket incidents."""
     data = _payload(payload, demo)
-    incidents = parse_webhook(data)
-    table = Table(title="Alertmanager webhook")
-    for col in ("incident", "service", "severity", "burn rate", "started"):
-        table.add_column(col)
-    for i in incidents:
-        table.add_row(i.id, i.service, i.severity.value, f"{i.burn_rate or '?'}x", f"{i.started_at:%Y-%m-%d %H:%M}Z")
-    console.print(table)
-    if not actionable(incidents):
-        console.print("no page/ticket incidents; nothing to triage")
-        return
-    metrics, store = _sources(demo, state, prometheus_url)
-    with store:
-        bundles = handle_webhook(data, metrics, store, incidents_dir(state), llm=_llm(no_llm),
-                                 cfg=TriageConfig(context_minutes=context_minutes))
-    for b in bundles:
-        top = b.top.change.id if b.top else "none"
-        console.print(f"[green]triaged[/] {b.incident.id}: top candidate [bold]{top}[/] -> "
-                      f"{incidents_dir(state) / (b.incident.id + '.json')}")
+    with _runtime(demo, state_dir_, config, no_llm=no_llm, prometheus_url=prometheus_url) as rt:
+        try:
+            result = ingest_webhook(data, rt.store, config=rt.config)
+        except ValueError as exc:
+            _die(f"invalid Alertmanager payload: {exc}")
+        table = Table(title="Alertmanager webhook")
+        for col in ("incident", "service", "severity", "burn rate", "started"):
+            table.add_column(col)
+        for i in result.created:
+            table.add_row(esc(i.id), esc(i.service), i.severity.value, f"{i.burn_rate or '?'}x", f"{i.started_at:%Y-%m-%d %H:%M}Z")
+        console.print(table)
+        for inc_id in sorted(set(result.updated)):
+            console.print(f"repeat or attached alert: updated [bold]{esc(inc_id)}[/] (history kept, not re-triaged)")
+        for inc_id in result.resolved:
+            console.print(f"alert resolved for [bold]{esc(inc_id)}[/]; the incident stays open until a person resolves it")
+        for note in result.skipped:
+            console.print(f"[dim]skipped: {esc(note)}[/]")
+        if not result.created:
+            console.print("no new page/ticket incidents; nothing to triage")
+            return
+        if not rt.metrics_configured:
+            console.print("[yellow]Prometheus is not configured: incidents are saved, triage will show Unknown[/]")
+        for inc in actionable(result.created):
+            bundle = triage_incident(rt.store, inc.id, rt.metrics(), rt.changes(), llm=rt.llm(),
+                                     cfg=TriageConfig(context_minutes=context_minutes), config=rt.config)
+            rec = rt.store.get_incident(inc.id)
+            if bundle is None or rec.triage_status == "incomplete":
+                console.print(f"[yellow]Triage incomplete[/] for {esc(inc.id)}: {esc(rec.triage_error or '')} "
+                              f"(retry: sre-kit triage --incident {esc(inc.id)})")
+            else:
+                likely = f" [bold]{esc(bundle.likely_change_id)}[/]" if bundle.likely_change_id else ""
+                console.print(f"[green]triaged[/] {esc(inc.id)}: {bundle.verdict_text}{likely}")
 
 
 @app.command()
 def triage(
     alert: Annotated[Optional[Path], typer.Option("--alert", help="Alertmanager webhook JSON file.")] = None,
+    incident: IncidentOpt = None,
     demo: DemoOpt = False,
     state_dir_: StateOpt = None,
+    config: ConfigOpt = None,
     no_llm: NoLLMOpt = False,
     prometheus_url: PromOpt = None,
     context_minutes: ContextOpt = 20,
     as_json: Annotated[bool, typer.Option("--json", help="Print the evidence bundle as JSON.")] = False,
 ) -> None:
-    """Stage 2: correlate signals with change markers and rank likely culprits."""
-    state = state_dir(state_dir_)
-    incidents = actionable(parse_webhook(_payload(alert, demo)))
-    if not incidents:
-        _die("no page/ticket incident in the payload", 1)
-    metrics, store = _sources(demo, state, prometheus_url)
-    with store:
-        bundle = run_triage(incidents[0], metrics, store, llm=_llm(no_llm), cfg=TriageConfig(context_minutes=context_minutes))
-    path = bundle.save(incidents_dir(state))
-    if as_json:
-        print(bundle.model_dump_json(indent=2))
-        return
-    _print_bundle(bundle)
-    console.print(f"evidence saved to [bold]{path}[/]")
+    """Stage 2: correlate signals with change markers; name a likely change only when the evidence supports it."""
+    with _runtime(demo, state_dir_, config, no_llm=no_llm, prometheus_url=prometheus_url, need_metrics=True) as rt:
+        if alert is not None:
+            data = _payload(alert, demo)
+            ingest_webhook(data, rt.store, config=rt.config)
+            incidents = actionable(parse_webhook(data, config=rt.config))
+            if not incidents:
+                _die("no page/ticket incident in the payload", 1)
+            rec = rt.store.find_incident(incidents[0].id) or rt.store.get_incident(
+                (rt.store.get_alert(incidents[0].fingerprint or "") or _die("alert not saved")).incident_id)  # type: ignore[union-attr]
+        else:
+            rec = _resolve_incident(rt, incident)
+        bundle = triage_incident(rt.store, rec.id, rt.metrics(), rt.changes(), llm=rt.llm(),
+                                 cfg=TriageConfig(context_minutes=context_minutes), config=rt.config, actor="cli")
+        if bundle is None:
+            _die(f"{rec.id}: triage incomplete: {rt.store.get_incident(rec.id).triage_error}", 1)
+        assert bundle is not None
+        if as_json:
+            print(bundle.model_dump_json(indent=2))
+            return
+        _print_bundle(bundle)
+        console.print(f"evidence #{bundle.evidence_id} saved for [bold]{esc(rec.id)}[/] in {rt.store.path}")
 
 
 @app.command()
@@ -189,41 +262,54 @@ def mitigate(
     incident: IncidentOpt = None,
     demo: DemoOpt = False,
     state_dir_: StateOpt = None,
-    change: Annotated[Optional[str], typer.Option("--change", help="Roll back this change id instead of the culprit.")] = None,
-    execute: Annotated[bool, typer.Option("--execute", help="Actually run the command (asks [y/N] first).")] = False,
+    config: ConfigOpt = None,
+    change: Annotated[Optional[str], typer.Option("--change", help="Roll back this change id instead of the likely change.")] = None,
+    execute: Annotated[bool, typer.Option("--execute", help="Run the command (needs execution.enabled and a [y/N] answer).")] = False,
 ) -> None:
-    """Stage 3: map the culprit to a rollback command. Dry-run unless --execute and confirmed."""
-    state = state_dir(state_dir_)
-    path = _incident_path(incident, demo, state)
-    bundle = EvidenceBundle.load(path)
-    plan = plan_rollback(bundle, change)
-    if plan.change:
-        console.print(f"target: [bold]{esc(plan.change.id)}[/] ({plan.change.kind.value} on {esc(plan.change.service)}): {esc(plan.change.diff_summary)}")
+    """Stage 3: map the likely change to an allowed rollback command. Dry-run unless --execute and confirmed."""
+    with _runtime(demo, state_dir_, config) as rt:
+        rec = _resolve_incident(rt, incident)
+        bundle = _ensure_triaged(rt, rec)
+        plan = plan_rollback(bundle, change, config=rt.config)
+        if plan.change:
+            console.print(f"target: [bold]{esc(plan.change.id)}[/] ({plan.change.kind.value} on {esc(plan.change.service)}): "
+                          f"{esc(plan.change.diff_summary)}")
 
-    def confirm(command: str) -> bool:
-        if not sys.stdin.isatty():
-            console.print("[yellow]stdin is not a terminal; refusing to execute without interactive confirmation[/]")
-            return False
-        console.print(f"about to run: [bold red]{esc(command)}[/]")
-        try:
-            return typer.confirm("Execute this rollback?", default=False)
-        except (typer.Abort, EOFError, KeyboardInterrupt):  # Ctrl-C / EOF at the prompt == "no"
-            return False
+        def confirm(command: str) -> bool:
+            if not sys.stdin.isatty():
+                console.print("[yellow]stdin is not a terminal; refusing to execute without interactive confirmation[/]")
+                return False
+            console.print(f"about to run: [bold red]{esc(command)}[/]")
+            try:
+                return typer.confirm("Execute this rollback?", default=False)
+            except (typer.Abort, EOFError, KeyboardInterrupt):  # Ctrl-C / EOF at the prompt == "no"
+                return False
 
-    action = run_mitigation(bundle, plan, execute=execute, confirm=confirm, save_to=path.parent)
-    if action.mode == "unavailable":
-        console.print(f"[yellow]no automated rollback:[/] {esc(plan.reason)}")
-    elif action.mode == "dry-run":
-        console.print(Panel(f"[bold]{esc(str(plan.command))}[/]\n{esc(plan.reason)}", title="DRY RUN: would run"))
-        console.print("re-run with [bold]--execute[/] to run it (you will be asked to confirm)")
-    elif action.mode == "declined":
-        console.print("[yellow]declined; nothing was run[/]")
-    else:
-        color = "green" if action.mode == "executed" else "red"
-        console.print(f"[{color}]{action.mode}[/] (exit {action.exit_code})\n{esc(action.output or '')}")
-    console.print(f"logged [bold]{action.mode}[/] to {path}")
-    if action.mode == "failed":
-        raise typer.Exit(1)
+        action = run_mitigation(bundle, plan, execute=execute, confirm=confirm, store=rt.store, config=rt.config,
+                                demo=rt.demo)
+        if action.mode == "unavailable":
+            console.print(f"[yellow]no automated rollback:[/] {esc(plan.reason)}")
+            if plan.copy_only:
+                console.print(Panel(esc(plan.copy_only), title="Copy only (not an allowed command; will not run)"))
+        elif action.mode == "dry-run":
+            argv = execution_argv(plan.argv, rt.config)
+            console.print(Panel(f"[bold]{esc(str(plan.command))}[/]\n{esc(plan.reason)}\n\nwould execute as: "
+                                f"{esc(' '.join(argv))}", title="DRY RUN: would run"))
+            blockers = execution_blockers(rt.config, demo=rt.demo, command=plan.command)
+            if blockers:
+                console.print("execution is not possible here: " + esc("; ".join(blockers)))
+            else:
+                console.print("re-run with [bold]--execute[/] to run it (you will be asked to confirm)")
+        elif action.mode == "refused":
+            console.print(f"[yellow]refused; nothing was run:[/] {esc(action.output or '')}")
+        elif action.mode == "declined":
+            console.print("[yellow]declined; nothing was run[/]")
+        else:
+            color = "green" if action.mode == "executed" else "red"
+            console.print(f"[{color}]{action.mode}[/] (exit {action.exit_code})\n{esc(action.output or '')}")
+        console.print(f"logged [bold]{action.mode}[/] for {esc(rec.id)}")
+        if action.mode == "failed":
+            raise typer.Exit(1)
 
 
 @app.command()
@@ -231,16 +317,21 @@ def postmortem(
     incident: IncidentOpt = None,
     demo: DemoOpt = False,
     state_dir_: StateOpt = None,
+    config: ConfigOpt = None,
     out: Annotated[Path, typer.Option("--out", help="Output directory.")] = Path("postmortems"),
     llm_summary: Annotated[bool, typer.Option("--llm-summary", help="Add a labeled LLM-drafted narrative paragraph.")] = False,
-    adr_dir: Annotated[str, typer.Option("--adr-dir", help="Where ADRs live (for the link).")] = "docs/adr",
-    adr_number: Annotated[int, typer.Option("--adr-number", min=1)] = 1,
+    adr_dir: Annotated[str, typer.Option("--adr-dir", help="Where ADRs live (for the link and numbering).")] = "docs/adr",
+    adr_number: Annotated[Optional[int], typer.Option("--adr-number", min=1, help="[default: next free number]")] = None,
 ) -> None:
-    """Stage 4: draft a blameless postmortem from the saved evidence and mitigation log."""
-    state = state_dir(state_dir_)
-    bundle = EvidenceBundle.load(_incident_path(incident, demo, state))
-    path = write_postmortem(bundle, out, llm=LLMClient() if llm_summary else None, adr_dir=adr_dir, adr_number=adr_number)
-    console.print(f"[green]postmortem written:[/] {path}")
+    """Stage 4: draft a blameless postmortem. Never overwrites an edited file (writes -vN instead)."""
+    with _runtime(demo, state_dir_, config) as rt:
+        rec = _resolve_incident(rt, incident)
+        bundle = _ensure_triaged(rt, rec)
+        svc = rt.config.service(bundle.incident.service)
+        llm = rt.llm() if llm_summary else None
+        path = write_postmortem(bundle, out, llm=llm, adr_dir=adr_dir, adr_number=adr_number,
+                                slo_target=svc.slo_target if svc else 0.999)
+        console.print(f"[green]postmortem written:[/] {esc(str(path))}")
 
 
 @app.command()
@@ -285,12 +376,12 @@ def gameday(
         results = run_gameday(scenario, llm=LLMClient() if use_llm else None)
     except ValueError as exc:
         _die(str(exc))
-    table = Table(title="GameDay scorecard")
-    for col in ("scenario", "expected culprit", "ranked #1", "class", "S1 detect", "S2 triage", "S3 rollback", "result"):
+    table = Table(title="GameDay scorecard (logic replay on synthetic data, not a live lab)")
+    for col in ("scenario", "expected", "likely change", "class", "S1 detect", "S2 triage", "S3 rollback", "result"):
         table.add_column(col)
     ok = lambda b: "[green]pass[/]" if b else "[red]FAIL[/]"  # noqa: E731
     for r in results:
-        table.add_row(r.scenario.title, r.scenario.expected_culprit, r.ranked_first or "-",
+        table.add_row(r.scenario.title, r.scenario.expected_culprit or "nothing to blame", r.ranked_first or "-",
                       r.failure_class.value if r.failure_class else "-", ok(r.s1_ok), ok(r.s2_ok), ok(r.s3_ok),
                       "[bold green]PASS[/]" if r.passed else "[bold red]FAIL[/]")
     console.print(table)
@@ -309,9 +400,22 @@ def serve(
     demo: DemoOpt = False,
     no_llm: NoLLMOpt = False,
 ) -> None:
-    """Run the Alertmanager webhook receiver (POST /webhook/alertmanager)."""
+    """Run the Alertmanager webhook receiver (POST /webhook/alertmanager).
+
+    Refuses to listen beyond localhost unless a webhook token is set.
+    """
     import uvicorn
 
+    from sre_kit.config import ConfigError, load_config
+
+    if not is_loopback(host):
+        try:
+            token = load_config().server.webhook_token()
+        except ConfigError as exc:
+            _die(str(exc))
+            raise
+        if not token:
+            _die(f"refusing to listen on {host}: set SRE_KIT_WEBHOOK_TOKEN first (only localhost is allowed without a token)")
     if demo:
         os.environ["SRE_KIT_DEMO"] = "1"
     if no_llm:

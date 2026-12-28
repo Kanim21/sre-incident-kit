@@ -134,14 +134,31 @@ def _rule_groups(doc: dict[str, Any]) -> list[dict[str, Any]]:
     return groups if isinstance(groups, list) else []
 
 
-def check_alert_rules(doc: dict[str, Any], file: str, line: int, root: Path) -> list[Finding]:
+_ALERT_LINE = re.compile(r"^\s*(?:-\s*)?alert:\s*['\"]?([^'\"\s#]+)")
+
+
+def _alert_lines(text: str, first_line: int) -> dict[str, int]:
+    """Line number of each ``alert: <name>`` in ``text`` (first occurrence), offset by ``first_line``."""
+    lines: dict[str, int] = {}
+    for n, row in enumerate(text.splitlines()):
+        m = _ALERT_LINE.match(row)
+        if m:
+            lines.setdefault(m.group(1), first_line + n)
+    return lines
+
+
+def check_alert_rules(doc: dict[str, Any], file: str, line: int, root: Path,
+                      alert_lines: dict[str, int] | None = None, where: str = "") -> list[Finding]:
     """Alert rules need a runbook; ``adr`` annotations must point at an existing file."""
     out: list[Finding] = []
     for group in _rule_groups(doc):
+        if not isinstance(group, dict):
+            continue
         for rule in group.get("rules") or []:
-            if "alert" not in rule:
+            if not isinstance(rule, dict) or "alert" not in rule:
                 continue
-            res = f"alert/{rule['alert']}"
+            res = f"alert/{rule['alert']}{where}"
+            line = (alert_lines or {}).get(str(rule["alert"]), line)
             ann = rule.get("annotations") or {}
             if not ann.get("runbook_url"):
                 out.append(Finding(file, line, Level.WARNING, "missing-runbook", res, "alert has no runbook_url annotation"))
@@ -154,8 +171,9 @@ def check_alert_rules(doc: dict[str, Any], file: str, line: int, root: Path) -> 
 def scan_yaml(path: Path, root: Path) -> list[Finding]:
     """Scan one YAML file (multi-document aware)."""
     rel = str(path.relative_to(root)) if path.is_relative_to(root) else str(path)
+    text = path.read_text()
     try:
-        nodes = list(yaml.compose_all(path.read_text()))
+        nodes = list(yaml.compose_all(text))
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         return [Finding(rel, (mark.line + 1) if mark else 1, Level.CRITICAL, "yaml-parse-error", rel, str(exc).splitlines()[0])]
@@ -171,7 +189,46 @@ def scan_yaml(path: Path, root: Path) -> list[Finding]:
         if doc.get("kind") in WORKLOAD_KINDS:
             out += check_workload(doc, rel, line)
         out += check_zero_timeouts(doc, rel, line, resource)
-        out += check_alert_rules(doc, rel, line, root)
+        out += check_alert_rules(doc, rel, line, root, _node_alert_lines(node, text))
+        if doc.get("kind") == "ConfigMap":
+            out += _scan_configmap(node, doc, rel, root)
+    return out
+
+
+def _node_alert_lines(node: yaml.Node, text: str) -> dict[str, int]:
+    """Alert lines inside one YAML document of ``text``."""
+    lines = text.splitlines()
+    start, end = node.start_mark.line, node.end_mark.line
+    return _alert_lines("\n".join(lines[start:end + 1]), start + 1)
+
+
+def _scan_configmap(node: yaml.Node, doc: dict[str, Any], file: str, root: Path) -> list[Finding]:
+    """Scan Prometheus rule files embedded as YAML strings in a ConfigMap's ``data``."""
+    out: list[Finding] = []
+    data = doc.get("data") or {}
+    if not isinstance(data, dict) or not isinstance(node, yaml.MappingNode):
+        return out
+    value_lines: dict[str, int] = {}
+    for key_node, value_node in node.value:
+        if getattr(key_node, "value", None) == "data" and isinstance(value_node, yaml.MappingNode):
+            for k, v in value_node.value:
+                # block scalars ("|") start on the next line
+                value_lines[str(k.value)] = v.start_mark.line + (2 if getattr(v, "style", None) in ("|", ">") else 1)
+    name = (doc.get("metadata") or {}).get("name", "?")
+    for key, text in data.items():
+        if not isinstance(text, str) or not str(key).endswith((".yml", ".yaml", ".rules")):
+            continue
+        first = value_lines.get(str(key), 1)
+        try:
+            embedded = list(yaml.safe_load_all(text))
+        except yaml.YAMLError as exc:
+            mark = getattr(exc, "problem_mark", None)
+            out.append(Finding(file, first + (mark.line if mark else 0), Level.CRITICAL, "yaml-parse-error",
+                               f"ConfigMap/{name}[{key}]", "embedded YAML: " + str(exc).splitlines()[0]))
+            continue
+        for sub in embedded:
+            if isinstance(sub, dict):
+                out += check_alert_rules(sub, file, first, root, _alert_lines(text, first), f" (ConfigMap/{name}[{key}])")
     return out
 
 

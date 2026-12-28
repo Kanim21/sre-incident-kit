@@ -1,13 +1,14 @@
 """FastAPI Alertmanager webhook receiver (Stage 1 -> Stage 2).
 
-Configuration (environment):
+Every delivery is saved to the incident store *before* triage runs, so a triage
+failure (Prometheus down, a crash) leaves a saved incident marked "Triage incomplete"
+with the reason, never a lost alert.
 
-* ``SRE_KIT_DEMO=1``: use fixture metrics and the demo change store.
-* ``SRE_KIT_PROMETHEUS_URL``: Prometheus or Thanos Query base URL (live mode).
-* ``SRE_KIT_PROMETHEUS_TOKEN``: optional bearer token.
-* ``SRE_KIT_HOME``: state directory (incident bundles, ``changes.db``).
-* ``SRE_KIT_NO_LLM=1``: skip the LLM and use the deterministic analysis.
-* ``SRE_KIT_WEBHOOK_TOKEN``: if set, require ``Authorization: Bearer <token>``.
+Configuration: the YAML config (``--config``, ``$SRE_KIT_CONFIG`` or ``./sre-kit.yaml``)
+plus the environment variables it documents. ``SRE_KIT_DEMO=1`` uses the demo database
+and fixtures. When ``SRE_KIT_WEBHOOK_TOKEN`` (or ``server.webhook_token_env``) is set,
+requests need ``Authorization: Bearer <token>``; ``sre-kit serve`` refuses to listen
+beyond localhost without one.
 
 Run with ``sre-kit serve`` or ``uvicorn sre_kit.api:app``.
 """
@@ -19,46 +20,37 @@ import logging
 import os
 from typing import Any
 
-from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Request
+from pydantic import ValidationError
 
-from sre_kit.adapters.changes import ChangeStore
-from sre_kit.adapters.prometheus import MetricsSource, PrometheusMetricsSource
-from sre_kit.demo import demo_metrics, demo_store
-from sre_kit.llm import LLMClient
-from sre_kit.models import EvidenceBundle
-from sre_kit.paths import incidents_dir, state_dir
-from sre_kit.stages.s1_detect import actionable, handle_webhook, parse_webhook
+from sre_kit.runtime import Runtime
+from sre_kit.stages.s1_detect import AlertmanagerWebhook, actionable, ingest_webhook, triage_incident
 
 log = logging.getLogger("sre_kit.api")
-app = FastAPI(title="sre-incident-kit", version="0.1.0")
+app = FastAPI(title="sre-incident-kit webhook receiver", version="0.2.0")
 
 
-def _sources() -> tuple[MetricsSource, ChangeStore]:
-    state = state_dir()
-    if os.environ.get("SRE_KIT_DEMO") == "1":
-        return demo_metrics(), demo_store(state)
-    url = os.environ.get("SRE_KIT_PROMETHEUS_URL")
-    if not url:
-        raise HTTPException(503, "set SRE_KIT_PROMETHEUS_URL (or SRE_KIT_DEMO=1)")
-    return PrometheusMetricsSource(url, token=os.environ.get("SRE_KIT_PROMETHEUS_TOKEN")), ChangeStore(state / "changes.db")
+def _runtime() -> Runtime:
+    return Runtime.open(demo=os.environ.get("SRE_KIT_DEMO") == "1",
+                        no_llm=os.environ.get("SRE_KIT_NO_LLM") == "1")
 
 
-def _check_token(authorization: str | None) -> None:
-    expected = os.environ.get("SRE_KIT_WEBHOOK_TOKEN")
-    if expected and not hmac.compare_digest(authorization or "", f"Bearer {expected}"):
+def _check_token(rt: Runtime, authorization: str | None) -> None:
+    expected = rt.config.server.webhook_token()
+    if expected and not hmac.compare_digest((authorization or "").encode(), f"Bearer {expected}".encode()):
         raise HTTPException(401, "invalid webhook token")
 
 
-def _run_triage(payload: dict[str, Any], metrics: MetricsSource, store: ChangeStore) -> None:
-    llm = None if os.environ.get("SRE_KIT_NO_LLM") == "1" else LLMClient()
+def _run_triage(incident_ids: list[str]) -> None:
+    rt = _runtime()
     try:
-        for bundle in handle_webhook(payload, metrics, store, incidents_dir(state_dir()), llm=llm):
-            top = bundle.top.change.id if bundle.top else None
-            log.info("triaged %s: top candidate %s", bundle.incident.id, top)
-    except Exception:  # background task: never crash the server, but surface the error
-        log.exception("triage failed")
+        for inc_id in incident_ids:
+            bundle = triage_incident(rt.store, inc_id, rt.metrics(), rt.changes(), llm=rt.llm(), config=rt.config,
+                                     actor="webhook")
+            if bundle is not None:
+                log.info("triaged %s: %s", inc_id, bundle.verdict)
     finally:
-        store.close()
+        rt.close()
 
 
 @app.get("/healthz")
@@ -68,33 +60,50 @@ def healthz() -> dict[str, str]:
 
 
 @app.post("/webhook/alertmanager", status_code=202)
-def alertmanager_webhook(
-    payload: dict[str, Any],
+async def alertmanager_webhook(
+    request: Request,
     background: BackgroundTasks,
     authorization: str | None = Header(default=None),
 ) -> dict[str, Any]:
-    """Accept an Alertmanager webhook; triage page/ticket incidents in the background."""
-    _check_token(authorization)
+    """Save an Alertmanager webhook, then triage new page/ticket incidents in the background."""
+    rt = _runtime()
     try:
-        incidents = actionable(parse_webhook(payload))
-    except ValueError as exc:
-        raise HTTPException(422, f"invalid Alertmanager payload: {exc}") from exc
-    if incidents:
-        metrics, store = _sources()
-        background.add_task(_run_triage, payload, metrics, store)
+        _check_token(rt, authorization)
+        body = await request.body()
+        if len(body) > rt.config.server.max_body_bytes:
+            raise HTTPException(413, "payload too large")
+        try:
+            hook = AlertmanagerWebhook.model_validate_json(body)
+        except ValidationError as exc:
+            raise HTTPException(422, f"invalid Alertmanager payload: {exc.error_count()} error(s)") from exc
+        result = ingest_webhook(hook, rt.store, config=rt.config)
+    finally:
+        rt.close()
+    new = actionable(result.created)
+    if new:
+        background.add_task(_run_triage, [i.id for i in new])
     return {
         "accepted": [
-            {"id": i.id, "service": i.service, "severity": i.severity.value, "burn_rate": i.burn_rate}
-            for i in incidents
+            {"id": i.id, "service": i.service, "severity": i.severity.value, "burn_rate": i.burn_rate,
+             "unmapped": i.unmapped}
+            for i in new
         ],
-        "triage": "scheduled" if incidents else "skipped (no page/ticket alerts)",
+        "updated": sorted(set(result.updated)),
+        "resolved": result.resolved,
+        "skipped": result.skipped,
+        "triage": "scheduled" if new else "skipped (no new page/ticket incidents)",
     }
 
 
 @app.get("/incidents/{incident_id}")
 def get_incident(incident_id: str) -> dict[str, Any]:
-    """Return a saved evidence bundle."""
-    path = incidents_dir(state_dir()) / f"{incident_id}.json"
-    if not path.is_file() or path.parent != incidents_dir(state_dir()):
-        raise HTTPException(404, "incident not found")
-    return EvidenceBundle.load(path).model_dump(mode="json")
+    """The latest evidence for an incident, plus its record (status, triage state)."""
+    with _runtime() as rt:
+        rec = rt.store.find_incident(incident_id)
+        if rec is None:
+            raise HTTPException(404, "incident not found")
+        bundle = rt.store.latest_evidence(incident_id)
+        out: dict[str, Any] = bundle.model_dump(mode="json") if bundle else {"incident": rec.incident.model_dump(mode="json")}
+        out["record"] = {"status": rec.status, "triage_status": rec.triage_status, "triage_error": rec.triage_error,
+                         "alert_cleared": rec.alert_cleared}
+        return out

@@ -1,0 +1,25 @@
+# Configuration used by --demo. Execution is always off in demo mode, whatever this says.
+alert_mapping:
+  label_map:
+    slo:
+      "checkout-*": checkout
+services:
+  checkout:
+    namespace: shop
+    argocd_apps: [checkout, checkout-secrets]
+    deployments: [checkout]
+    scale: {min_replicas: 2, max_replicas: 12}
+    runbook_url: https://runbooks.example.internal/checkout/error-budget-burn
+  search:
+    namespace: shop
+    argocd_apps: [search]
+    deployments: [search]
+  payments:
+    namespace: shop
+    argocd_apps: [payments]
+    deployments: [payments]
+execution:
+  enabled: false
+  kube_context: demo-cluster
+scan:
+  paths: []
