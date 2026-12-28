@@ -87,3 +87,69 @@ Each entry: what was chosen and why (usually: the simpler option).
     It exits 1 when something must be fixed.
 28. **Secrets are redacted** (`redact.py`) from log examples, patterns and the whole LLM
     payload before anything is saved or sent.
+
+## Phase 3: dashboards (shared base and Detection)
+
+29. **One console, and each tool can run alone.** `sre-kit ui` serves the Incident Console
+    on port 8000. Each built tool's own FastAPI app (the same app `sre-kit ui <tool>` runs
+    alone on 8001-8007) is mounted inside it at `/<tool>`. Each tool keeps its own page,
+    script and API. Pages and scripts get their base path from a `sre-root` meta tag, so the
+    same files work in both places. `sre-kit ui all` (separate processes) was dropped,
+    because the prompt replaced it with the console.
+30. **Unbuilt tools are shown but are not links.** The menu, the overview cards and the
+    progress strip list all six numbered steps and Response, in order. A tool that is not
+    built yet says "Not built yet" and can't be clicked. Running alone, the menu links
+    other tools to their own ports, and the page says so.
+31. **One session, one CSRF scheme, one token.** The console has one guard: a session
+    cookie (`srekit_console_sid`, HttpOnly, SameSite=Strict), CSRF as an HMAC of the session
+    ID under a secret generated at startup, and the dashboard token. Mounted tools have no
+    middleware or login of their own. A tool running alone has its own cookie
+    (`srekit_<tool>_sid`), because browsers don't separate cookies by port. Every POST must
+    send the token and a matching Origin. A bearer token (the dashboard token) skips this
+    for scripts.
+32. **Login only with a dashboard token.** Localhost needs no login. With
+    `$SRE_KIT_DASHBOARD_TOKEN` set, every page and API call needs a session, and
+    `sre-kit ui` refuses a non-localhost `--host` without the token. The dashboard token
+    must differ from the webhook token. Login is throttled after 5 failures a minute, and
+    login attempts are audited without the token.
+33. **The board never waits on a source.** A background thread evaluates the signals
+    (every 5 s in demo, `poll.interval_seconds` live). The page reads the last result, or
+    stored readings before the first one, and is marked stale after three missed intervals.
+    Triage of a newly opened incident runs in a separate thread, so the LLM never delays
+    the evidence.
+34. **Detection opens incidents only when `poll.open_incidents` is on.** This is the
+    Phase 2 default, and the status line says so. Opening an incident by hand, and the
+    demo trigger, are always available. Incidents are never closed automatically.
+    Resolving takes two steps and warns while the alert is still firing.
+35. **Healthy tiles say "Closest to its threshold"**, not "Worst", so a green tile never
+    reads like a problem. Firing, warning and unknown tiles say "Worst".
+36. **Coverage keeps three separate facts.** Built means the check exists. Connected means
+    a real source answered; demo data never counts. Proven means a `coverage_proofs` row
+    exists, written by `sre-kit lab prove` (Phase 4), with its environment and date.
+37. **Phone width.** Under 640 px, tables become stacked cards with each cell labeled.
+    I checked this in headless Chrome with device emulation at 390 px: no sideways
+    scrolling.
+38. **Login form parsing.** The login form is parsed with `urllib.parse`, instead of adding
+    the `python-multipart` dependency.
+39. **The change store is opened with `check_same_thread=False`**, and Runtime creates it
+    under a lock, because dashboard triage runs in worker threads (sqlite3 here is
+    serialized, threadsafety 3).
+40. **Background work runs once.** Inside the console, each tool's background work
+    (Detection's signal check) starts once, in the console's own startup. No second copy
+    runs for the standalone app, because that app isn't built in the console.
+41. **A failing tool stays contained.** If a tool's overview or progress fails, its card
+    and menu entry show "Error" with a "!" and the rest answers normally. If a tool fails to
+    start, its pages and API answer 503 with a plain error page, while the menu, the overview
+    and the other tools keep working. The error names only the exception type, never
+    external text.
+42. **Attention counts and progress.** A tool's menu count is the number of things it
+    says need a person now. For Detection that means groups firing, warning or unknown,
+    plus open incidents nobody has acknowledged. Detection's step for an incident is
+    "Done" once it is acknowledged or resolved, and "Needs attention" before that. "Next"
+    goes to the step after the current page. On the overview it goes to the first step
+    that isn't done.
+43. **The board fits at 1440x900 with the menu open**, even with an incident selected.
+    The progress strip is one line per step and the status line doesn't wrap at desktop
+    width. Measured in Chrome: the board's bottom edge is at 876 px with a selection and
+    749 px without. Under 800 px the menu folds into a bar with a Menu button.
+

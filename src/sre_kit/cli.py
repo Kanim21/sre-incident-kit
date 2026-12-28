@@ -458,6 +458,50 @@ def serve(
             poller.stop()
 
 
+@app.command()
+def ui(
+    tool: Annotated[Optional[str], typer.Argument(
+        help="Leave out to open the Incident Console with every tool. Or name one tool to run it alone: "
+             "detection, triage, mitigation, learning, prevention, verification, response.")] = None,
+    demo: DemoOpt = False,
+    host: Annotated[str, typer.Option(help="Address to listen on (beyond localhost needs $SRE_KIT_DASHBOARD_TOKEN).")] = "127.0.0.1",
+    port: Annotated[Optional[int], typer.Option(help="Port (default: 8000 for the console, 8001-8007 for one tool).")] = None,
+    state: StateOpt = None,
+    config: ConfigOpt = None,
+    no_llm: NoLLMOpt = False,
+) -> None:
+    """Open the Incident Console at http://localhost:8000, or run one tool alone on its own port."""
+    import uvicorn
+
+    from sre_kit.dashboards import APPS, BY_KEY, CONSOLE, build_app, build_console
+
+    if tool is not None and tool not in BY_KEY:
+        _die(f"unknown tool {tool!r}: choose from {', '.join(BY_KEY)}, or leave it out for the console")
+    if tool is not None and tool not in APPS:
+        _die(f"{BY_KEY[tool].label} is not built yet. Built: {', '.join(APPS)}")
+    rt = _runtime(demo, state, config, no_llm=no_llm)
+    server = rt.config.server
+    token, hook = server.dashboard_token(), server.webhook_token()
+    if token and hook and token == hook:
+        _die(f"${server.dashboard_token_env} must differ from the webhook token")
+    if not is_loopback(host) and not token:
+        _die(f"refusing to listen on {host}: set ${server.dashboard_token_env} first "
+             "(only localhost is allowed without a dashboard token)")
+    spec = BY_KEY[tool] if tool else CONSOLE
+    port = port or spec.port
+    app_ = build_app(tool, rt, host) if tool else build_console(rt, host)
+    shown = "localhost" if host in ("127.0.0.1", "::1", "localhost") else (f"[{host}]" if ":" in host else host)
+    console.print(f"[bold]{esc(spec.label)}[/] on http://{shown}:{port}/"
+                  + ("  [bold black on yellow] DEMO [/]" if demo else "")
+                  + ("  (log in with the dashboard token)" if token else ""))
+    if tool:
+        console.print("Running alone. Open every tool together with: sre-kit ui")
+    try:
+        uvicorn.run(app_, host=host, port=port, log_level="warning")
+    finally:
+        rt.close()
+
+
 _STATE_STYLE = {"firing": "bold red", "warning": "yellow", "healthy": "green", "unknown": "magenta",
                 "not_configured": "dim"}
 _STATE_ICON = {"firing": "✖", "warning": "▲", "healthy": "✔", "unknown": "?", "not_configured": "–"}

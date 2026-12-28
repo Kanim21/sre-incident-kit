@@ -42,7 +42,8 @@ def _result(check: Check, config: Config, service: str, svc: ServiceConfig | Non
     return CheckResult(group=check.group, check=check.id, title=check.title, service=service, state=state, value=value,
                        warn=warn, fire=fire, direction=check.direction, unit=check.unit, reason=reason, query=query,
                        source=source or check.source, trend=trend or [], data_age_seconds=age, evaluated_at=now,
-                       how_to_connect=HOW_TO_CONNECT.get(check.needs_hint) if state == "not_configured" else None)
+                       how_to_connect=HOW_TO_CONNECT.get(check.needs_hint) if state == "not_configured" else None,
+                       connect_key=check.needs_hint if state == "not_configured" else None)
 
 
 class LokiSignals:

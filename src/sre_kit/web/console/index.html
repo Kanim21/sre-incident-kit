@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{CSRF}}">
+<meta name="sre-mode" content="{{MODE}}">
+<meta name="sre-root" content="{{ROOT}}">
+<meta name="sre-shell" content="{{SHELL}}">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="{{ROOT}}/static/shared/base.css">
+<link rel="icon" href="{{ROOT}}/static/shared/icon.svg" type="image/svg+xml">
+</head>
+<body data-tool="">
+{{DEMO_BANNER}}
+<a class="skip" href="#main">Skip to content</a>
+<div class="layout">
+<nav id="menu" class="side" aria-label="Tools">
+  <div class="side-head">
+    <a id="brand" class="brand" href="/">Incident Console</a>
+    <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="menu-list">Menu</button>
+  </div>
+  <ol id="menu-list" class="menu-list"><li class="hint">Loading the menu…</li></ol>
+</nav>
+<div class="wrap">
+<section id="progress" class="progress panel" hidden aria-label="Selected incident"></section>
+<section id="progress" class="progress panel" hidden aria-label="Selected incident"></section>
+<header class="top">
+  <h1>{{HEADING}}</h1>
+  <p class="question">{{QUESTION}}</p>
+</header>
+<section id="status" class="status" role="status" aria-live="polite">Loading…</section>
+<main id="main">
+  <section aria-labelledby="steps-h">
+    <h2 id="steps-h" class="sr-only">The six steps</h2>
+    <ol id="cards" class="cards"></ol>
+    <div id="response-card"></div>
+  </section>
+  <section id="incidents" class="panel" aria-labelledby="incidents-h">
+    <div class="panel-head"><h2 id="incidents-h">Open incidents</h2></div>
+    <div id="incident-list" class="table-wrap"><p class="empty">Loading…</p></div>
+  </section>
+</main>
+</div>
+</div>
+<script src="{{ROOT}}/static/shared/base.js"></script>
+<script src="{{ROOT}}/static/console/console.js"></script>
+</body>
+</html>

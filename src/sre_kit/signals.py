@@ -86,6 +86,8 @@ class CheckResult(BaseModel):
     query: str = ""
     source: str = "prometheus"
     how_to_connect: str | None = None
+    #: key into HOW_TO_CONNECT (set with how_to_connect)
+    connect_key: str | None = None
     trend: list[float | None] = Field(default_factory=list)
     data_age_seconds: float | None = None
     evaluated_at: datetime = Field(default_factory=utcnow)
@@ -553,7 +555,8 @@ class SignalEvaluator:
         return CheckResult(group=check.group, check=check.id, title=check.title, service=service, state=state,
                            warn=warn, fire=fire, direction=check.direction, unit=check.unit, reason=reason,
                            query=query, source=check.source, evaluated_at=now,
-                           how_to_connect=HOW_TO_CONNECT.get(hint or check.needs_hint) if state == "not_configured" else None)
+                           how_to_connect=HOW_TO_CONNECT.get(hint or check.needs_hint) if state == "not_configured" else None,
+                           connect_key=(hint or check.needs_hint) if state == "not_configured" else None)
 
     def evaluate_one(self, check: Check, service: str, svc: ServiceConfig | None, now: datetime) -> CheckResult:
         if check.id in self.config.signals.disabled:

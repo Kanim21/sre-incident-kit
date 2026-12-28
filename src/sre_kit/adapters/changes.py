@@ -44,7 +44,8 @@ class ChangeStore:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path)
+        # dashboards read and write from worker threads; sqlite is built serialized (threadsafety 3)
+        self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.executescript(_SCHEMA)
 
     def close(self) -> None:

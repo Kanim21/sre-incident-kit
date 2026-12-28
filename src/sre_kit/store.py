@@ -707,6 +707,23 @@ class IncidentStore:
 
     # -- legacy import --------------------------------------------------------------------
 
+    # -- coverage proofs ------------------------------------------------------------------
+
+    def add_proof(self, tool: str, capability: str, *, environment: str, detail: dict[str, Any],
+                  at: datetime | None = None) -> int:
+        """Record that ``capability`` of ``tool`` was proven against ``environment`` (a lab or live run)."""
+        with self.tx() as c:
+            cur = c.execute("INSERT INTO coverage_proofs (tool, capability, environment, proven_at, detail) "
+                            "VALUES (?, ?, ?, ?, ?)",
+                            (tool, capability, environment, iso(at or utcnow()), json.dumps(detail, default=str)))
+            return int(cur.lastrowid)
+
+    def proofs(self, tool: str) -> dict[str, dict[str, Any]]:
+        """The newest proof of each capability of ``tool``."""
+        rows = self.query("SELECT * FROM coverage_proofs WHERE tool = ? ORDER BY proven_at", (tool,))
+        return {r["capability"]: {"environment": r["environment"], "proven_at": r["proven_at"],
+                                  "detail": json.loads(r["detail"])} for r in rows}
+
     def import_json_dir(self, directory: Path) -> int:
         """Import ``<dir>/*.json`` evidence bundles from the old file layout. Files are never deleted."""
         count = 0

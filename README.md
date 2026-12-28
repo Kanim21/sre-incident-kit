@@ -116,6 +116,39 @@ receivers:
 
 Use `--fail-on warning` to also block on warnings (for example, a missing CPU limit).
 
+## Dashboards: the Incident Console
+
+```bash
+sre-kit ui --demo        # the Incident Console at http://localhost:8000, with practice data
+sre-kit ui               # the same, live
+```
+
+The console has a menu with the six steps, numbered and in order, and Response below them:
+
+| Menu | Address in the console | Alone (`sre-kit ui <tool>`) |
+|---|---|---|
+| 1 Detection | http://localhost:8000/detection | http://localhost:8001 |
+| 2 Triage | /triage (not built yet) | 8002 |
+| 3 Mitigation | /mitigation (not built yet) | 8003 |
+| 4 Learning | /learning (not built yet) | 8004 |
+| 5 Prevention | /prevention (not built yet) | 8005 |
+| 6 Verification | /verification (not built yet) | 8006 |
+| Response | /response (not built yet) | 8007 |
+
+- `/` is the overview: one card per step showing its state, what needs attention and
+  the next action, with open incidents below.
+- Select an incident and it stays selected as you move through the steps, with its
+  progress at the top of every page and a "Next" button.
+- A tool that breaks shows an error on its own page only.
+- Each tool also runs alone, for example `sre-kit ui detection --demo`.
+- `--demo` uses practice data in its own database and can never execute anything.
+
+Security:
+- The console checks the Host and Origin headers, requires a CSRF token on every change,
+  sends a strict Content Security Policy (no inline scripts), and limits request size.
+- To listen beyond localhost, set `$SRE_KIT_DASHBOARD_TOKEN` (different from the webhook
+  token) and pass `--host`. You'll then log in once with that token, for every tool.
+
 ## Tests
 
 ```bash

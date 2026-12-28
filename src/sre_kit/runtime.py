@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -61,6 +62,7 @@ class Runtime:
     no_llm: bool = False
     prometheus_url: str | None = None
     _changes: ChangeStore | None = field(default=None, repr=False)
+    _changes_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _engine: SignalEngine | None = field(default=None, repr=False)
 
     @classmethod
@@ -133,12 +135,13 @@ class Runtime:
 
     def changes(self) -> ChangeStore:
         """The change-event store (demo: re-seeded with the demo events once per process)."""
-        if self._changes is None:
-            if self.demo:
-                self._changes = demo_store(self.state / "demo")
-            else:
-                self._changes = ChangeStore(self.state / "changes.db")
-        return self._changes
+        with self._changes_lock:
+            if self._changes is None:
+                if self.demo:
+                    self._changes = demo_store(self.state / "demo")
+                else:
+                    self._changes = ChangeStore(self.state / "changes.db")
+            return self._changes
 
     def llm(self) -> LLMClient | None:
         """The LLM client, or None (demo mode, --no-llm, or llm.enabled: false)."""

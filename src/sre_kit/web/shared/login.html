@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{TITLE}}: log in</title>
+<link rel="stylesheet" href="/static/shared/base.css">
+<link rel="icon" href="/static/shared/icon.svg" type="image/svg+xml">
+</head>
+<body>
+{{DEMO_BANNER}}
+<main>
+<form class="login" method="post" action="/login">
+  <h1>{{TITLE}}</h1>
+  <p class="muted">This needs the dashboard token (the value of <code>SRE_KIT_DASHBOARD_TOKEN</code> where the tool runs). It is not the webhook token.</p>
+  <label>Dashboard token
+    <input type="password" name="token" autocomplete="current-password" required autofocus maxlength="512">
+  </label>
+  <input type="hidden" name="csrf" value="{{CSRF}}">
+  <input type="hidden" name="next" id="next" value="/">
+  <button class="primary" type="submit">Log in</button>
+  <p class="msg error" id="login-error" role="alert"></p>
+</form>
+</main>
+<script src="/static/shared/login.js"></script>
+</body>
+</html>

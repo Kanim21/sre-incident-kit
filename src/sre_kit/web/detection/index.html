@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{CSRF}}">
+<meta name="sre-mode" content="{{MODE}}">
+<meta name="sre-root" content="{{ROOT}}">
+<meta name="sre-shell" content="{{SHELL}}">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="{{ROOT}}/static/shared/base.css">
+<link rel="icon" href="{{ROOT}}/static/shared/icon.svg" type="image/svg+xml">
+</head>
+<body data-tool="detection">
+{{DEMO_BANNER}}
+<a class="skip" href="#main">Skip to content</a>
+<div class="layout">
+<nav id="menu" class="side" aria-label="Tools">
+  <div class="side-head">
+    <a id="brand" class="brand" href="/">Incident Console</a>
+    <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="menu-list">Menu</button>
+  </div>
+  <ol id="menu-list" class="menu-list"><li class="hint">Loading the menu…</li></ol>
+</nav>
+<div class="wrap">
+<section id="progress" class="progress panel" hidden aria-label="Selected incident"></section>
+<header class="top">
+  <h1>{{HEADING}}</h1>
+  <p class="question">{{QUESTION}}</p>
+</header>
+<section id="status" class="status" role="status" aria-live="polite">Loading the board…</section>
+<main id="main">
+  <section aria-labelledby="board-h">
+    <h2 id="board-h" class="sr-only">Signal groups</h2>
+    <div id="board" class="board"></div>
+  </section>
+  <section id="help" class="panel" hidden aria-labelledby="help-h"></section>
+  <section id="detail" class="panel" aria-labelledby="incidents-h">
+    <div class="panel-head">
+      <h2 id="incidents-h">Incidents</h2>
+      <div class="form-row">
+        <label>Your name (shown on actions)
+          <input id="actor" maxlength="64" autocomplete="name" placeholder="on-call engineer">
+        </label>
+        <button id="demo-incident" type="button" hidden>Trigger a demo incident</button>
+      </div>
+    </div>
+    <div id="incident-msg"></div>
+    <details id="new-incident">
+      <summary>Open an incident by hand</summary>
+      <form id="create-form" class="form-row">
+        <label>Service
+          <input name="service" list="service-list" required maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}">
+        </label>
+        <datalist id="service-list"></datalist>
+        <label>Severity
+          <select name="severity"><option value="page">page</option><option value="ticket" selected>ticket</option><option value="info">info</option></select>
+        </label>
+        <label class="grow">What is wrong
+          <input name="title" required maxlength="200">
+        </label>
+        <button class="primary" type="submit">Open incident</button>
+      </form>
+    </details>
+    <h3>Open</h3>
+    <div id="active" class="table-wrap"><p class="empty">Loading…</p></div>
+    <div id="incident-detail"></div>
+    <h3>Recently resolved</h3>
+    <div id="recent" class="table-wrap"></div>
+  </section>
+  <section id="coverage" class="panel coverage" aria-labelledby="coverage-h"></section>
+</main>
+</div>
+</div>
+<script src="{{ROOT}}/static/shared/base.js"></script>
+<script src="{{ROOT}}/static/detection/detection.js"></script>
+</body>
+</html>
