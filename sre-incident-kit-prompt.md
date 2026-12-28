@@ -1,10 +1,10 @@
-# Upgrade `sre-incident-kit`: six incident response tools, safe for real use
+# Upgrade `sre-incident-kit`: seven incident response tools, safe for real use
 
 This folder already holds a working CLI and FastAPI kit covering all six stages, with 49 passing tests. **Extend it. Do not rebuild it or rename its modules.** I will use this for real incidents, so live mode is the product. Demo mode is for practice.
 
-## The shape: six separate tools
+## The shape: seven separate tools
 
-Each step is its own complete tool with its own dashboard:
+Each of the six steps is its own complete tool with its own dashboard. A seventh, Response, coordinates the people:
 
 | Tool | Command | Port | Question it answers |
 |---|---|---|---|
@@ -14,6 +14,7 @@ Each step is its own complete tool with its own dashboard:
 | Learning | `sre-kit ui learning` | 8004 | What happened, and what will we change? |
 | Prevention | `sre-kit ui prevention` | 8005 | What can we catch before it ships? |
 | Verification | `sre-kit ui verification` | 8006 | Would we really catch and fix it next time? |
+| Response | `sre-kit ui response` | 8007 | Who is on it, who needs to know, and what happens next? |
 
 - Each tool starts, runs and is useful **alone**. If the others are off, I can still enter or import what it needs. One tool crashing never affects another.
 - Don't merge them into one page, and don't show one tool's working area inside another.
@@ -21,7 +22,7 @@ Each step is its own complete tool with its own dashboard:
 - Every dashboard has the same layout: a status line, a board of area tiles visible together without scrolling at 1440 by 900, a detail area below, and a coverage list. The tool's name is the browser title and main heading.
 - Clicking a tile expands it in place. Each tile has exactly one state, with text and an icon. Detection uses Firing, Warning, Healthy, Unknown or Not connected. The others use Ready, Needs attention, Done, Unknown or Not connected.
 - The coverage list shows each capability as built, connected and proven, with the date it was proven. Never mark something as covered just because its code exists.
-- `sre-kit ui all` starts all six for convenience. Each still has its own address.
+- `sre-kit ui all` starts all seven for convenience. Each still has its own address.
 
 ## How to work
 
@@ -93,7 +94,7 @@ Also:
 
 Serve plain HTML, CSS and JavaScript from `src/sre_kit/web/`, with a shared folder and one folder per tool. Use no CDN, build step or external fonts, and include the files in the installed package.
 
-For all six tools:
+For all seven tools:
 - `--demo` works with nothing else running.
 - Every item has its own URL, so a refresh keeps my place.
 - Dark theme, readable at 3am: high contrast, large status text, never color alone, full keyboard use, usable at phone width.
@@ -145,13 +146,13 @@ Today it prints a rollback command and asks y/N. Build these tiles:
 | Approval | Who, when and why |
 | Execution | Progress, output and exit code |
 | Recovery | Watch the original signal for a set period: Recovered, Not recovered or Unknown. If not recovered, offer the next option. |
-| Communication | Incident lead, next update time with a reminder, and status update drafts for me to copy. Never send anything. |
+| Hand-off | Send the chosen action, result and recovery state to the incident timeline, so the Response tool can share them. This tool never sends messages itself. |
 | Audit log | Every preview, approval and execution, including failures |
 
 - Flow: preview, dry run, type the service name, execute, record.
 - An approval expires after five minutes, works once, and is void if the target changed since the preview. Prevent double execution, including two browser tabs.
 - Argo CD refuses a rollback while automated sync is enabled, and self-heal can undo a direct `kubectl` change. For those apps, recommend a Git revert and explain why. Never disable auto-sync for me. My omni-obs app has both turned on.
-- Git, Terraform, feature-flag and failover actions are always copy-only.
+- Terraform, feature-flag and failover actions are always copy-only. For a Git revert, the tool can also open a **draft** pull request after I confirm the repository, branch and diff. It never merges, approves or pushes to the default branch.
 - Never close an incident automatically.
 - Security for every dashboard: check Host and Origin headers, protect every state-changing request against CSRF, escape external text, use a strict Content Security Policy with no inline scripts, and limit request sizes. A dashboard needs its own token, separate from the webhook token, when it isn't on localhost.
 - The audit log is append-only.
@@ -211,14 +212,52 @@ Today it replays four made-up incidents and saves nothing. Build these tiles:
 
 Always say whether a result came from replay or from the live lab. A replay pass proves the tool's logic, not that a real system would survive.
 
+## Phase 10: Response tool
+
+This covers what platforms like incident.io do: on-call, paging, Slack and Teams, and status pages. Build these tiles:
+
+| Tile | What it must do |
+|---|---|
+| Active incidents | Severity, lead, roles, current state, next update due and time open |
+| On-call | People, rotations, time zones, daylight saving, overrides and swaps. Always show who is on call now and next, and flag gaps in cover. |
+| Paging | Escalation steps with waits, acknowledge, escalate and re-page. Every attempt shows Sent, Delivered, Failed or Unknown. |
+| Slack and Teams | Create or link an incident channel, invite responders, post updates, and record chosen messages on the timeline |
+| Roles and tasks | Incident lead, communications and operations roles, with checklists and hand-over notes |
+| Updates | Drafts for responders, managers and customers, with a reminder when the next one is due |
+| Status page | Components, current incidents, maintenance and history, in internal and public versions |
+| Follow-ups | Open actions from the Learning tool, with owners and due dates |
+| Delivery health | Last successful test of each channel, last heartbeat, and failed messages with retry |
+
+**Paging**
+- Put providers behind one interface: a push service such as ntfy, email, and Twilio for SMS and voice. Allow handing off to PagerDuty instead, for teams that already have it.
+- Page only for page-severity incidents by default. Group repeats so one incident never causes a flood, and set a maximum page rate.
+- Sending succeeded doesn't mean a person saw it. Keep escalating until someone acknowledges.
+- Escalation timers survive a restart. Two running copies must never page twice.
+- Send a regular heartbeat to an external monitor I choose, so something outside this tool alerts me when it stops. Show a clear warning if no heartbeat is set up.
+- Explain in the README that paging needs an always-on server, because a laptop that sleeps will miss pages. Include a container image and Kubernetes manifests that pass `sre-kit check`, and advise running it outside the cluster it watches.
+
+**Slack and Teams**
+- Do Slack first, using Socket Mode so no public address is needed. Support `/incident` to declare, acknowledge, change severity, assign the lead, post an update and resolve.
+- Check the user and channel against the config for every command. Request the fewest permissions that work, and list them in the README.
+- Anything that changes a live system can't be approved from chat. Chat links to the Mitigation tool, where the full confirmation applies.
+- For Teams, start with outgoing notifications. Say in the README what the Teams version can't do.
+- Messages from chat are untrusted text. If the chat service is down, the incident continues and unsent messages are queued.
+
+**Status page**
+- Generate a static site I can host separately, such as on GitHub Pages, so it stays up when my systems are down. Include an RSS feed.
+- Public updates are never automatic. I see the exact text and approve each one. Remove internal hostnames, names, secrets and suspected causes from drafts, and flag anything doubtful.
+- Internal updates can be automatic when I turn that on.
+
+**Testing:** use fake providers only. Never send a real page, message or public update while building. `sre-kit response test-page` sends one clearly labeled test, only when I run it. In demo mode, all sending is simulated. Test missed acknowledgments, provider failure, a restart in the middle of an escalation, duplicate alerts, a clock change and an empty rotation.
+
 ## Final checks
 
 - Test live adapters against local fake HTTP servers, including timeouts, 401s, 500s and malformed replies.
 - Prove by test that execution is impossible in demo mode, when disabled, without confirmation, with an expired or reused approval, and after the target changes. Use a fake command runner.
 - Test hostile alert text: HTML, shell characters and prompt injection.
-- Start each tool alone, with the other five off, and complete its main task. Then run one demo incident through all six. Do both in a real browser at desktop and phone width. Look at the screenshots and fix anything unclear.
+- Start each tool alone, with the others off, and complete its main task. Then run one demo incident through all seven. Do both in a real browser at desktop and phone width. Look at the screenshots and fix anything unclear.
 - Confirm that all nine groups appear on the Detection dashboard and that, in demo mode, each can be made to fire and recover.
-- Confirm that a clean install and `sre-kit ui <tool> --demo` work for all six tools with nothing else running, and that a dead Prometheus shows "Unknown".
+- Confirm that a clean install and `sre-kit ui <tool> --demo` work for all seven tools with nothing else running, and that a dead Prometheus shows "Unknown".
 - Update the README: a five-minute start, connecting each system, enabling execution safely, and known limits.
 
-Finish with a short report: what works, what was tested only against fakes, for each of the six tools, which capabilities are built, connected and proven, what I must configure, and the exact commands to start it.
+Finish with a short report: what works, what was tested only against fakes, for each of the seven tools, which capabilities are built, connected and proven, what I must configure, and the exact commands to start it.
