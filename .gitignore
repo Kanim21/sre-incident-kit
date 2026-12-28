@@ -1,0 +1,7 @@
+.venv/
+.sre-kit/
+postmortems/
+dist/
+__pycache__/
+*.pyc
+.pytest_cache/

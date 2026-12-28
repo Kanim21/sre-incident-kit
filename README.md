@@ -1,0 +1,127 @@
+# sre-incident-kit
+
+A minimal CLI and FastAPI toolkit for the six stages of AI-assisted SRE incident handling:
+**detect, triage, mitigate, learn, prevent, verify**.
+
+Design rules:
+
+- **All math is deterministic Python.** Spike ratios, saturation, canary divergence and
+  change scoring never touch the LLM.
+- **The LLM only summarizes.** A local model (Ollama `llama3.2` by default, or any
+  OpenAI-compatible endpoint such as LiteLLM) receives a compact, pre-scored JSON evidence
+  bundle, never raw time series. Its answer is validated: the culprit must be a real
+  candidate, the failure class must be known, and the suggested command must be read-only.
+  If the endpoint is down or the answer is invalid, a deterministic summary is used instead.
+- **Nothing mutates by default.** Rollbacks are dry-run unless you pass `--execute` *and*
+  answer `y` at an interactive `[y/N]` prompt. Only `argocd`/`kubectl` are allowed, with no
+  shell, and every decision is logged into the incident JSON.
+- **`--demo` runs everything on a laptop** using bundled fixtures, with no external services.
+
+## Install
+
+```bash
+uv venv && uv pip install -e '.[dev]'      # or: python -m venv .venv && pip install -e '.[dev]'
+source .venv/bin/activate
+```
+
+Requires Python 3.11+. Ollama is optional: `ollama pull llama3.2`.
+
+## Demo: all six stages
+
+```bash
+sre-kit detect --demo        # 1. parse the 14.4x burn-rate webhook -> auto-triage -> save evidence
+sre-kit triage --demo        # 2. show checks, ranked changes, and the LLM/deterministic analysis
+sre-kit mitigate --demo      # 3. dry-run: prints `argocd app rollback checkout-secrets 40`
+sre-kit postmortem --demo    # 4. writes postmortems/incident-20261117-checkout.md
+sre-kit check --demo         # 5. scans fixtures/sample_manifests; exits 1 (bad_deployment.yaml)
+sre-kit gameday              # 6. replays synthetic failures; prints a pass/fail scorecard
+```
+
+Add `--no-llm` to any of the first three commands to skip the model entirely.
+
+The demo incident: `checkout` pages at 14:05Z with a 401/403 spike. The change store holds
+five changes, including a feature flag that landed *closer* to the alert than the real
+culprit (a secret rotation). The correlator ranks the secret first because of its signal
+class, not just its timing.
+
+State (`incidents/*.json`, `changes.db`) goes to `./.sre-kit` (override with `--state-dir`
+or `SRE_KIT_HOME`).
+
+## The stages
+
+| Stage | Command | What it does |
+|---|---|---|
+| 1 Detect | `sre-kit detect`, `sre-kit serve` | Parses Alertmanager webhooks. Burn rate comes from the `burn_rate` label, an `NNx` token, or the window. `>= 14.4x` pages, `>= 6x` tickets. Triages page/ticket alerts automatically. |
+| 2 Triage | `sre-kit triage` | Four checks: **(a)** 401/403 and 502/503 spikes vs a 15m baseline; **(b)** change markers from SQLite; **(c)** CPU/mem >= 95% of limit with RPS within +/-10%; **(d)** canary error > 3x stable. Score = `0.35*proximity + 0.50*class_match + 0.15*service_match`. |
+| 3 Mitigate | `sre-kit mitigate [--execute]` | Maps the culprit to `argocd app rollback <app> <prev_id>`, `kubectl rollout undo deployment/<d> -n <ns> [--to-revision=N]`, or the rollback recorded with the change. |
+| 4 Learn | `sre-kit postmortem` | Blameless Markdown with Timeline, Impact & Burn Rate, Root Cause Evidence, What Worked / What Didn't, and Action Items / ADR. `--llm-summary` adds a clearly labeled narrative. |
+| 5 Prevent | `sre-kit check PATH` | K8s: missing requests/limits, `:latest` or untagged images, missing readiness probes, any `*timeout*: 0`. Also Terraform `timeout = 0`, and alert rules missing `runbook_url` or with broken `adr` links. |
+| 6 Verify | `sre-kit gameday` | Replays a 401 spike after secret rotation, a 502 spike after an ingress timeout change, a memory flatline without a traffic spike, and a canary regression through Stages 1-3. |
+
+Incident windows: the alert's `startsAt` is T0. The incident window runs from T0-10m for
+`--context-minutes` (15-30, default 20). The baseline is the 15 minutes before that.
+Candidate changes must fall in `[T0-120m, T0]`.
+
+## Live mode
+
+```bash
+# metrics: Prometheus or Thanos Query
+export SRE_KIT_PROMETHEUS_URL=http://thanos-query.monitoring:9090
+export SRE_KIT_PROMETHEUS_TOKEN=...            # optional
+
+# change markers -> SQLite
+sre-kit changes sync --argocd-url https://argocd.example --argocd-app checkout=checkout   # SRE_KIT_ARGOCD_TOKEN
+sre-kit changes sync --grafana-url http://grafana:3000                                     # SRE_KIT_GRAFANA_TOKEN
+sre-kit changes import terraform-and-flag-changes.json
+sre-kit changes list
+
+sre-kit triage --alert alert.json
+sre-kit mitigate --incident .sre-kit/incidents/INC-....json --execute
+```
+
+PromQL lives in `adapters/prometheus.py::DEFAULT_QUERIES`. `${service}` and
+`${namespace}` get substituted. The canary check expects a `track="canary"|"stable"`
+label. Change these queries to match your metric names. Grafana annotations need the
+tags `change`, `service:<name>`, `kind:<deploy|secret|iam|config|ingress|terraform|feature_flag>`,
+and optionally `source:<x>`, with an optional `Rollback: <cmd>` line in the text.
+
+LLM settings: `SRE_KIT_LLM_BASE_URL` (default `http://localhost:11434/v1`),
+`SRE_KIT_LLM_MODEL` (default `llama3.2`), `SRE_KIT_LLM_API_KEY`, `SRE_KIT_LLM_TIMEOUT`.
+
+### Webhook receiver
+
+```bash
+SRE_KIT_WEBHOOK_TOKEN=change-me sre-kit serve --host 0.0.0.0 --port 8080   # add --demo to try it
+curl -XPOST localhost:8080/webhook/alertmanager -H 'Authorization: Bearer change-me' \
+     -H 'content-type: application/json' --data @fixtures/demo_alert.json
+curl localhost:8080/incidents/INC-20261117-1405-checkout
+```
+
+Alertmanager receiver config:
+
+```yaml
+receivers:
+  - name: sre-incident-kit
+    webhook_configs:
+      - url: http://sre-incident-kit:8080/webhook/alertmanager
+        http_config: { authorization: { credentials: change-me } }
+```
+
+### CI guardrail (GitHub Actions)
+
+```yaml
+- run: pip install .                  # from a checkout of this repo (not published to PyPI)
+- run: sre-kit check k8s/ --format github     # inline annotations; non-zero exit on critical
+```
+
+Use `--fail-on warning` to also block on warnings (for example, a missing CPU limit).
+
+## Tests
+
+```bash
+pytest
+```
+
+The tests point the LLM at a closed port, so they never depend on a running model.
+`tests/test_correlator.py` also checks the LLM path with a mocked endpoint: an invented
+culprit gets rejected, and a mutating verification command gets replaced.

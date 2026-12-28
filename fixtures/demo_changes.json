@@ -1,0 +1,61 @@
+{
+  "changes": [
+    {
+      "id": "chg-payments-retry-cfg",
+      "timestamp": "2026-11-17T11:50:00Z",
+      "source": "kubectl",
+      "service": "payments",
+      "kind": "config",
+      "diff_summary": "ConfigMap payments-config: retry_max 3 -> 5",
+      "metadata": { "namespace": "shop" }
+    },
+    {
+      "id": "chg-search-lb-idle-timeout",
+      "timestamp": "2026-11-17T13:30:00Z",
+      "source": "terraform",
+      "service": "search",
+      "kind": "terraform",
+      "diff_summary": "aws_lb_target_group.search: idle_timeout 60 -> 30",
+      "metadata": { "workspace": "prod-network", "commit": "9be41f0" }
+    },
+    {
+      "id": "chg-checkout-v2.3.2",
+      "timestamp": "2026-11-17T13:40:00Z",
+      "source": "argocd",
+      "service": "checkout",
+      "kind": "deploy",
+      "diff_summary": "image checkout:v2.3.1 -> v2.3.2 (dependency bumps, no API changes)",
+      "metadata": {
+        "app": "checkout",
+        "namespace": "shop",
+        "revision": "4f2a91c",
+        "history_id": "57",
+        "previous_history_id": "56"
+      }
+    },
+    {
+      "id": "chg-checkout-payment-secret",
+      "timestamp": "2026-11-17T13:56:00Z",
+      "source": "argocd",
+      "service": "checkout",
+      "kind": "secret",
+      "diff_summary": "ExternalSecret checkout-payment-api-key rotated (vault version 7 -> 8)",
+      "metadata": {
+        "app": "checkout-secrets",
+        "namespace": "shop",
+        "revision": "b77e0d2",
+        "history_id": "41",
+        "previous_history_id": "40"
+      }
+    },
+    {
+      "id": "chg-checkout-recs-flag",
+      "timestamp": "2026-11-17T13:58:00Z",
+      "source": "feature_flag",
+      "service": "checkout",
+      "kind": "feature_flag",
+      "diff_summary": "flag recs-widget-v2 rollout 0% -> 10%",
+      "metadata": { "flag": "recs-widget-v2" }
+    }
+  ]
+}

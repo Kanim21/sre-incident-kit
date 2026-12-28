@@ -1,0 +1,44 @@
+# Intentionally unsafe: every Stage 5 rule should fire on this file.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: checkout
+  namespace: shop
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: checkout }
+  template:
+    metadata:
+      labels: { app: checkout }
+    spec:
+      containers:
+        - name: checkout
+          image: registry.example.internal/shop/checkout:latest
+          ports:
+            - containerPort: 8080
+          resources:
+            requests:
+              cpu: 250m
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            timeoutSeconds: 0
+        - name: envoy
+          image: envoyproxy/envoy
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: checkout
+  namespace: shop
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "0"
+spec:
+  rules:
+    - host: checkout.example.internal
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: checkout, port: { number: 8080 } }

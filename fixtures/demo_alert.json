@@ -1,0 +1,39 @@
+{
+  "version": "4",
+  "groupKey": "{}:{alertname=\"CheckoutErrorBudgetBurn\"}",
+  "truncatedAlerts": 0,
+  "status": "firing",
+  "receiver": "sre-incident-kit",
+  "groupLabels": { "alertname": "CheckoutErrorBudgetBurn" },
+  "commonLabels": {
+    "alertname": "CheckoutErrorBudgetBurn",
+    "service": "checkout",
+    "namespace": "shop",
+    "severity": "page"
+  },
+  "commonAnnotations": {},
+  "externalURL": "http://alertmanager.monitoring:9093",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "CheckoutErrorBudgetBurn",
+        "service": "checkout",
+        "namespace": "shop",
+        "severity": "page",
+        "slo": "checkout-availability-99.9",
+        "burn_rate": "14.4",
+        "long_window": "1h",
+        "short_window": "5m"
+      },
+      "annotations": {
+        "summary": "checkout is burning its 30d error budget at 14.4x (1h/5m windows)",
+        "runbook_url": "https://runbooks.example.internal/checkout/error-budget-burn"
+      },
+      "startsAt": "2026-11-17T14:05:00Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "http://prometheus.monitoring:9090/graph?g0.expr=slo%3Aburn_rate%3A1h",
+      "fingerprint": "7c1f9e2ab3d04f11"
+    }
+  ]
+}
