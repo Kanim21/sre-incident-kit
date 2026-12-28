@@ -23,7 +23,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from sre_kit.models import Analysis, EvidenceBundle, Incident, MitigationAction, Severity, utcnow
+from sre_kit.models import Analysis, EvidenceBundle, Finding, Incident, MitigationAction, RuledOut, Severity, utcnow
 
 SCHEMA_VERSION = 1
 
@@ -210,6 +210,21 @@ CREATE TRIGGER IF NOT EXISTS audit_no_update BEFORE UPDATE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
 CREATE TRIGGER IF NOT EXISTS audit_no_delete BEFORE DELETE ON audit_log
 BEGIN SELECT RAISE(ABORT, 'audit log is append-only'); END;
+CREATE TABLE IF NOT EXISTS triage_inputs (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    incident_id TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    change_id   TEXT,
+    stance      TEXT,
+    text        TEXT NOT NULL,
+    author      TEXT NOT NULL,
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS triage_inputs_incident ON triage_inputs (incident_id, id);
+CREATE TRIGGER IF NOT EXISTS triage_inputs_no_update BEFORE UPDATE ON triage_inputs
+BEGIN SELECT RAISE(ABORT, 'triage inputs are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS triage_inputs_no_delete BEFORE DELETE ON triage_inputs
+BEGIN SELECT RAISE(ABORT, 'triage inputs are append-only'); END;
 CREATE TABLE IF NOT EXISTS imports (path TEXT PRIMARY KEY, imported_at TEXT NOT NULL);
 """
 
@@ -706,6 +721,39 @@ class IncidentStore:
         return out
 
     # -- legacy import --------------------------------------------------------------------
+
+    # -- triage inputs (rule-outs and findings, append-only) --------------------------------
+
+    def add_triage_input(self, incident_id: str, kind: str, *, text: str, author: str, change_id: str | None = None,
+                         stance: str | None = None, at: datetime | None = None) -> int:
+        """Append a rule-out, a restore (undo of a rule-out) or a finding."""
+        if kind not in ("rule_out", "restore", "finding"):
+            raise ValueError(f"unknown triage input {kind!r}")
+        with self.tx() as c:
+            cur = c.execute("INSERT INTO triage_inputs (incident_id, kind, change_id, stance, text, author, created_at)"
+                            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (incident_id, kind, change_id, stance, text, author, iso(at or utcnow())))
+            return int(cur.lastrowid or 0)
+
+    def triage_inputs(self, incident_id: str) -> list[dict[str, Any]]:
+        """Every rule-out, restore and finding for an incident, oldest first."""
+        return [dict(r) | {"created_at": parse_ts(r["created_at"])} for r in self.query(
+            "SELECT * FROM triage_inputs WHERE incident_id = ? ORDER BY id", (incident_id,))]
+
+    def triage_state(self, incident_id: str) -> tuple[list[RuledOut], list[Finding]]:
+        """Changes currently ruled out (a later restore undoes one) and the findings, from the inputs."""
+        ruled: dict[str, RuledOut] = {}
+        findings: list[Finding] = []
+        for row in self.triage_inputs(incident_id):
+            if row["kind"] == "rule_out" and row["change_id"]:
+                ruled[row["change_id"]] = RuledOut(change_id=row["change_id"], reason=row["text"], by=row["author"],
+                                                   at=row["created_at"])
+            elif row["kind"] == "restore" and row["change_id"]:
+                ruled.pop(row["change_id"], None)
+            elif row["kind"] == "finding":
+                findings.append(Finding(text=row["text"], stance=row["stance"] or "context", change_id=row["change_id"],
+                                        by=row["author"], at=row["created_at"]))
+        return list(ruled.values()), findings
 
     # -- coverage proofs ------------------------------------------------------------------
 

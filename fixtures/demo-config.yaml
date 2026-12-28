@@ -11,6 +11,8 @@ services:
     scale: {min_replicas: 2, max_replicas: 12}
     runbook_url: https://runbooks.example.internal/checkout/error-budget-burn
     probe_targets: [https://shop.example.internal/healthz]
+    depends_on: [payments]
+    called_by: [search]
   search:
     namespace: shop
     argocd_apps: [search]

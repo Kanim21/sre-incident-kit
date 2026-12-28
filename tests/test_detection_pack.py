@@ -27,7 +27,7 @@ from sre_kit import pack
 from sre_kit.config import load_config
 from sre_kit.paths import pack_dir
 from sre_kit.signals import GROUPS
-from sre_kit.stages.s5_prevent import Level, exit_code, kustomize_patch_files, scan
+from sre_kit.stages.s5_prevent import exit_code, kustomize_patch_files, scan
 
 PACK = Path(__file__).resolve().parents[1] / "deploy" / "detection-pack"
 ALERTS = PACK / "components" / "alert-rules" / "sre-kit-alerts.yaml"

@@ -33,6 +33,8 @@ from sre_kit.adapters.prometheus import MetricsSource
 from sre_kit.config import NAME_RE, DEFAULT_BURN_RULES, BurnRateRule, Config
 from sre_kit.llm import LLMClient
 from sre_kit.models import EvidenceBundle, Incident, Severity, utcnow
+from sre_kit.signals import CheckResult
+from sre_kit.stages.s2_evidence import ScopeSource, similar_incidents
 from sre_kit.stages.s2_triage import TriageConfig, failed_bundle, triage
 from sre_kit.store import IncidentStore
 
@@ -336,8 +338,14 @@ def triage_incident(
     actor: str | None = None,
     logs: LogsBackend | None = None,
     traces: TracesBackend | None = None,
+    detection: list[CheckResult] | None = None,
+    detection_error: str | None = None,
+    scope: ScopeSource | None = None,
 ) -> EvidenceBundle | None:
     """Triage a saved incident and append a new immutable evidence bundle.
+
+    Rule-outs and findings people added in Triage are read from the store and applied;
+    similar earlier incidents are attached before the bundle is saved.
 
     Never raises for a triage failure: the incident is marked "Triage incomplete" with
     the reason, and a retry is a second call. The deterministic evidence is saved
@@ -353,12 +361,21 @@ def triage_incident(
     cfg = cfg or TriageConfig()
     try:
         svc = config.service(inc.service)
+        ruled_out, findings = store.triage_state(rec.id)
         bundle = triage(inc, metrics, changes, llm=None, cfg=cfg, logs=logs, traces=traces,
                         log_selector_template=svc.log_selector if svc else None,
                         trace_service=svc.trace_service if svc else None,
-                        slow_ms=(svc.latency_threshold_seconds if svc else 0.5) * 1000)
+                        slow_ms=(svc.latency_threshold_seconds if svc else 0.5) * 1000,
+                        detection=detection, detection_error=detection_error, config=config, scope=scope,
+                        ruled_out=ruled_out, findings=findings)
     except Exception as exc:  # noqa: BLE001 - the incident must survive any triage failure
         bundle = failed_bundle(inc, cfg, f"triage failed: {type(exc).__name__}: {exc}")
+    try:
+        bundle.past_incidents = similar_incidents(store, rec.id, bundle)
+    except Exception as exc:  # noqa: BLE001 - past incidents are context; their failure must not lose the evidence
+        bundle.past_incidents = []
+        if bundle.verdict_detail:
+            bundle.verdict_detail.not_checked.append(f"past incidents: lookup failed ({type(exc).__name__}: {exc})")
     saved = store.save_evidence(bundle)
     if bundle.triage_error:
         store.update_incident(rec.id, triage_status="incomplete", triage_error=bundle.triage_error)

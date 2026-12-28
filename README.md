@@ -128,7 +128,7 @@ The console has a menu with the six steps, numbered and in order, and Response b
 | Menu | Address in the console | Alone (`sre-kit ui <tool>`) |
 |---|---|---|
 | 1 Detection | http://localhost:8000/detection | http://localhost:8001 |
-| 2 Triage | /triage (not built yet) | 8002 |
+| 2 Triage | http://localhost:8000/triage | http://localhost:8002 |
 | 3 Mitigation | /mitigation (not built yet) | 8003 |
 | 4 Learning | /learning (not built yet) | 8004 |
 | 5 Prevention | /prevention (not built yet) | 8005 |
@@ -148,6 +148,49 @@ Security:
   sends a strict Content Security Policy (no inline scripts), and limits request size.
 - To listen beyond localhost, set `$SRE_KIT_DASHBOARD_TOKEN` (different from the webhook
   token) and pass `--host`. You'll then log in once with that token, for every tool.
+
+### 2 Triage
+
+Nine tiles, each answering one question from the data:
+
+| Tile | What it shows |
+|---|---|
+| Symptom | What is failing: all nine signal groups, each fired, quiet or Unknown (with the reason) |
+| Onset | When it started, estimated from the metrics (falls back to "assumed 10 min before the alert", marked Unknown) |
+| Scope | Which services, clusters, endpoints, versions and pods are affected, and which are not |
+| Changes | Changes ranked by proximity, failure class and service, with the full score breakdown; later changes listed apart |
+| Dependencies | The configured `depends_on` and `called_by` services, and whether the fault starts here or elsewhere |
+| Load and capacity | A traffic surge versus a fault |
+| Logs and traces | New error patterns against the baseline, and example failed or slow traces |
+| Past incidents | Similar earlier incidents and what fixed them |
+| Verdict | Likely change, "No likely change found" or "Not enough data": evidence for and against, what couldn't be checked, and a read-only command to confirm it |
+
+You can start triage in three ways: from an alert file (Alertmanager JSON), from a
+Detection incident, or from just a service and a time. You can also:
+- rule out a suspect and put it back;
+- add a finding (supports, contradicts or context);
+- add a change the kit didn't know about;
+- rerun.
+
+Findings are shown in the verdict, but they never change a score and are never sent to
+the LLM. The summary is labeled **LLM** or **Template**.
+
+From the command line:
+
+```bash
+sre-kit triage --demo --service checkout --at 2026-11-17T14:05Z
+sre-kit triage --incident INC-... --rule-out chg-... --reason "rotation verified" --as sam
+sre-kit triage --incident INC-... --finding "pods restarted at 13:58" --stance supports
+```
+
+Dependencies and scope labels go in the config:
+
+```yaml
+services:
+  checkout: {namespace: shop, depends_on: [payments], called_by: [web]}
+triage:
+  scope_labels: {clusters: cluster, endpoints: route, versions: version, pods: pod}
+```
 
 ## Detection pack and the kind lab
 

@@ -27,18 +27,21 @@ from sre_kit.adapters.changes import (
     load_changes_file,
     sync,
 )
+from sre_kit import triage_actions
 from sre_kit.demo import demo_alert
+from sre_kit.incidents import ActionError
 from sre_kit.llm import LLMClient
 from sre_kit.models import EvidenceBundle, utcnow
 from sre_kit.paths import fixtures_dir, state_dir
 from sre_kit.runtime import Runtime, is_loopback
-from sre_kit.stages.s1_detect import actionable, ingest_webhook, parse_webhook, triage_incident
+from sre_kit.stages.s1_detect import actionable, ingest_webhook, parse_webhook
 from sre_kit.stages.s2_triage import TriageConfig
 from sre_kit.stages.s3_mitigate import execution_argv, execution_blockers, plan_rollback, run_mitigation
 from sre_kit.stages.s4_learn import write_postmortem
 from sre_kit.stages.s5_prevent import Level, exit_code, scan
 from sre_kit.stages.s6_verify import run_gameday
 from sre_kit.store import IncidentRecord
+from sre_kit.triage_actions import parse_time, start_from_service
 
 app = typer.Typer(help="AI-assisted SRE incident handling: detect, triage, mitigate, learn, prevent, verify.",
                   no_args_is_help=True, add_completion=False)
@@ -163,8 +166,16 @@ def _print_bundle(bundle: EvidenceBundle, rec: IncidentRecord | None = None) -> 
         for c in bundle.later_changes:
             later.add_row(f"{c.timestamp:%H:%M}Z", esc(c.id), c.kind.value, esc(c.service))
         console.print(later)
+    _print_triage_tiles(bundle)
     verdict = f"[bold]{bundle.verdict_text}[/]" + (f": [bold]{esc(bundle.likely_change_id)}[/]" if bundle.likely_change_id else "")
     verdict += "".join(f"\n- {esc(r)}" for r in bundle.verdict_reasons)
+    vd = bundle.verdict_detail
+    if vd:
+        for title, items in (("Evidence for", vd.evidence_for), ("Evidence against", vd.evidence_against),
+                             ("Couldn't check", vd.not_checked), ("Context", vd.context)):
+            if items:
+                verdict += f"\n[bold]{title}[/]" + "".join(f"\n  - {esc(i)}" for i in items)
+        verdict += f"\n[bold]Confirm (read-only):[/] [green]{esc(vd.confirm_command)}[/]"
     console.print(Panel(verdict, title="Verdict (deterministic)"))
     a = bundle.analysis
     if a:
@@ -173,6 +184,46 @@ def _print_bundle(bundle: EvidenceBundle, rec: IncidentRecord | None = None) -> 
                 f"{esc(a.confidence_rationale)}\n\nverify (read-only): [green]{esc(a.next_verification_command)}[/]")
         body += "".join(f"\n[yellow]note:[/] {esc(n)}" for n in a.notes)
         console.print(Panel(body, title=f"Explanation ({label})"))
+
+
+def _print_triage_tiles(bundle: EvidenceBundle) -> None:
+    """Symptom, onset, scope, dependencies, load, logs and traces, past incidents, rule-outs, findings."""
+    word = {"fired": "[bold red]fired[/]", "quiet": "quiet", "unknown": "[yellow]unknown[/]"}
+    if bundle.symptom:
+        t = Table(title=f"Symptom: {esc(bundle.symptom.headline)}")
+        for col in ("group", "state", "detail"):
+            t.add_column(col)
+        for g in bundle.symptom.groups:
+            t.add_row(g.title, word[g.state], esc(g.detail))
+        console.print(t)
+    if bundle.onset:
+        how = "from the data" if bundle.onset.method == "data" else "[yellow]assumed[/]"
+        console.print(f"[bold]Onset[/] {bundle.onset.at:%H:%M}Z ({how}): {esc(bundle.onset.detail)}")
+    for d in bundle.scope:
+        if d.state != "known":
+            console.print(f"[bold]Scope {d.dimension}[/]: [yellow]{d.state.replace('_', ' ')}[/] {esc(d.reason)}")
+            continue
+        hit = ", ".join(esc(v.value) for v in d.affected) or "none"
+        ok = ", ".join(esc(v.value) for v in d.unaffected) or "none"
+        console.print(f"[bold]Scope {d.dimension}[/]: affected {hit}; not affected {ok}")
+    if bundle.dependencies:
+        console.print(f"[bold]Dependencies[/]: {esc(bundle.dependencies.detail)}")
+    if bundle.capacity:
+        console.print(f"[bold]Load and capacity[/]: {esc(bundle.capacity.detail)}")
+    for name, ev in (("Logs", bundle.logs), ("Traces", bundle.traces)):
+        console.print(f"[bold]{name}[/]: " + (esc(f"{ev.state}: {ev.reason}") if ev else "[yellow]not connected[/]"))
+    if bundle.logs:
+        for pat in [p for p in bundle.logs.patterns if p.baseline_count == 0][:3]:
+            console.print(f"  new pattern x{pat.count}: {esc(pat.example)}")
+    for past in bundle.past_incidents:
+        console.print(f"[bold]Past incident[/] {esc(past.incident_id)} ({past.similarity:.2f}, "
+                      f"{esc(', '.join(past.matched))}): fixed by {esc(past.fix)}")
+    if bundle.symptom and not bundle.past_incidents:
+        console.print("[bold]Past incidents[/]: no similar earlier incident")
+    for r in bundle.ruled_out:
+        console.print(f"[bold]Ruled out[/] {esc(r.change_id)} by {esc(r.by)}: {esc(r.reason)}")
+    for f in bundle.findings:
+        console.print(f"[bold]Finding[/] ({f.stance}) by {esc(f.by)}: {esc(f.text)}")
 
 
 @app.command()
@@ -231,10 +282,37 @@ def triage(
     prometheus_url: PromOpt = None,
     context_minutes: ContextOpt = 20,
     as_json: Annotated[bool, typer.Option("--json", help="Print the evidence bundle as JSON.")] = False,
+    service: Annotated[Optional[str], typer.Option("--service", help="Start from a service and --at time (no alert).")] = None,
+    at: Annotated[Optional[str], typer.Option("--at", help="When it went wrong, ISO 8601 (with --service; default now).")] = None,
+    rule_out: Annotated[Optional[list[str]], typer.Option("--rule-out", help="Rule out this change id (repeatable; needs --reason).")] = None,
+    restore: Annotated[Optional[list[str]], typer.Option("--restore", help="Put a ruled-out change back among the suspects.")] = None,
+    reason: Annotated[Optional[str], typer.Option("--reason", help="Why the --rule-out changes are ruled out.")] = None,
+    finding: Annotated[Optional[list[str]], typer.Option("--finding", help="Add a finding (repeatable); never changes a score.")] = None,
+    stance: Annotated[str, typer.Option("--stance", help="Findings: supports, contradicts or context.")] = "context",
+    about: Annotated[Optional[str], typer.Option("--about", help="Findings: the change id they are about.")] = None,
+    actor: Annotated[str, typer.Option("--as", help="Your name, for rule-outs and findings.")] = "cli",
 ) -> None:
-    """Stage 2: correlate signals with change markers; name a likely change only when the evidence supports it."""
+    """Stage 2: correlate signals with change markers; name a likely change only when the evidence supports it.
+
+    Start from an alert file (--alert), a saved incident (--incident) or a service and a
+    time (--service, --at). Rule out suspects and add findings, then it reruns.
+    """
+    if sum(x is not None for x in (alert, incident, service)) > 1:
+        _die("pass only one of --alert, --incident and --service")
+    if rule_out and not reason:
+        _die("--rule-out needs --reason")
     with _runtime(demo, state_dir_, config, no_llm=no_llm, prometheus_url=prometheus_url, need_metrics=True) as rt:
-        if alert is not None:
+        if service is not None:
+            try:
+                when = parse_time(at) if at else utcnow()
+                rec = start_from_service(rt.store, rt.config, service=service, at=when, actor=actor)
+            except ActionError as exc:
+                _die(str(exc))
+                raise
+            console.print(f"opened [bold]{esc(rec.id)}[/] for {esc(rec.service)} at {when:%Y-%m-%d %H:%M}Z")
+        elif at is not None:
+            _die("--at goes with --service")
+        elif alert is not None:
             data = _payload(alert, demo)
             ingest_webhook(data, rt.store, config=rt.config)
             incidents = actionable(parse_webhook(data, config=rt.config))
@@ -244,7 +322,19 @@ def triage(
                 (rt.store.get_alert(incidents[0].fingerprint or "") or _die("alert not saved")).incident_id)  # type: ignore[union-attr]
         else:
             rec = _resolve_incident(rt, incident)
-        bundle = rt.triage(rec.id, cfg=TriageConfig(context_minutes=context_minutes), actor="cli")
+        if rule_out or restore or finding:
+            if rt.store.latest_evidence(rec.id) is None:
+                rt.triage(rec.id, cfg=TriageConfig(context_minutes=context_minutes), actor=actor, llm=False)
+            try:
+                for cid in restore or []:
+                    triage_actions.restore(rt.store, rec.id, cid, actor=actor)
+                for cid in rule_out or []:
+                    triage_actions.rule_out(rt.store, rec.id, cid, reason or "", actor=actor)
+                for text in finding or []:
+                    triage_actions.add_finding(rt.store, rec.id, text, actor=actor, stance=stance, change_id=about)
+            except ActionError as exc:
+                _die(str(exc))
+        bundle = rt.triage(rec.id, cfg=TriageConfig(context_minutes=context_minutes), actor=actor)
         if bundle is None:
             _die(f"{rec.id}: triage incomplete: {rt.store.get_incident(rec.id).triage_error}", 1)
         assert bundle is not None

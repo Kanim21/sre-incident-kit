@@ -146,6 +146,10 @@ class ServiceConfig(_Model):
     runbook_url: str | None = None
     #: PromQL overrides per canonical series name (see ``adapters/prometheus.py``).
     queries: dict[str, str] = Field(default_factory=dict)
+    #: services this one calls (downstream); Triage checks them to say where a fault starts
+    depends_on: list[str] = Field(default_factory=list)
+    #: services that call this one (upstream); their failures are shown as impact
+    called_by: list[str] = Field(default_factory=list)
 
     @field_validator("namespace")
     @classmethod
@@ -162,12 +166,35 @@ class ServiceConfig(_Model):
                 raise ValueError(f"invalid probe target {t!r}")
         return v
 
-    @field_validator("argocd_apps", "deployments", "rollouts")
+    @field_validator("argocd_apps", "deployments", "rollouts", "depends_on", "called_by")
     @classmethod
     def _names(cls, v: list[str]) -> list[str]:
         for name in v:
             if not NAME_RE.match(name):
                 raise ValueError(f"invalid name {name!r}")
+        return v
+
+
+class TriageSettings(_Model):
+    """Triage: where to look for the onset, which labels split the scope, and what a surge is."""
+
+    #: how far before the alert to look for the first bad sample
+    onset_search_minutes: int = Field(default=60, ge=10, le=360)
+    #: metric labels that split requests by cluster, endpoint, version and pod
+    scope_labels: dict[str, str] = Field(default_factory=lambda: {
+        "clusters": "cluster", "endpoints": "route", "versions": "version", "pods": "pod"})
+    #: request rate at or above this multiple of the baseline is a traffic surge
+    surge_ratio: float = Field(default=1.5, gt=1)
+
+    @field_validator("scope_labels")
+    @classmethod
+    def _labels(cls, v: dict[str, str]) -> dict[str, str]:
+        allowed = {"clusters", "endpoints", "versions", "pods"}
+        for dim, label in v.items():
+            if dim not in allowed:
+                raise ValueError(f"unknown scope dimension {dim!r}: use {sorted(allowed)}")
+            if not re.match(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$", label):
+                raise ValueError(f"invalid label name {label!r}")
         return v
 
 
@@ -250,6 +277,7 @@ class Config(_Model):
     scan: ScanConfig = Field(default_factory=ScanConfig)
     poll: PollConfig = Field(default_factory=PollConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
+    triage: TriageSettings = Field(default_factory=TriageSettings)
     #: set at load time, never read from the file
     source_path: str | None = Field(default=None, exclude=True)
 

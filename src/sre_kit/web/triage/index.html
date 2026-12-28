@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{CSRF}}">
+<meta name="sre-mode" content="{{MODE}}">
+<meta name="sre-root" content="{{ROOT}}">
+<meta name="sre-shell" content="{{SHELL}}">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="{{ROOT}}/static/shared/base.css">
+<link rel="stylesheet" href="{{ROOT}}/static/triage/triage.css">
+<link rel="icon" href="{{ROOT}}/static/shared/icon.svg" type="image/svg+xml">
+</head>
+<body data-tool="triage">
+{{DEMO_BANNER}}
+<a class="skip" href="#main">Skip to content</a>
+<div class="layout">
+<nav id="menu" class="side" aria-label="Tools">
+  <div class="side-head">
+    <a id="brand" class="brand" href="/">Incident Console</a>
+    <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="menu-list">Menu</button>
+  </div>
+  <ol id="menu-list" class="menu-list"><li class="hint">Loading the menu…</li></ol>
+</nav>
+<div class="wrap">
+<section id="progress" class="progress panel" hidden aria-label="Selected incident"></section>
+<header class="top">
+  <h1>{{HEADING}}</h1>
+  <p class="question">{{QUESTION}}</p>
+</header>
+<section id="status" class="status" role="status" aria-live="polite">Loading…</section>
+<main id="main">
+  <section aria-labelledby="board-h">
+    <h2 id="board-h" class="sr-only">Triage tiles</h2>
+    <div id="board" class="board"></div>
+  </section>
+  <section id="detail" class="panel" aria-labelledby="detail-h">
+    <div class="panel-head">
+      <h2 id="detail-h">Work on this triage</h2>
+      <div class="form-row">
+        <label>Your name (shown on inputs)
+          <input id="actor" maxlength="64" autocomplete="name" placeholder="on-call engineer">
+        </label>
+      </div>
+    </div>
+    <div id="msg"></div>
+    <div id="inputs-area"></div>
+    <details id="start" class="start">
+      <summary>Start triage</summary>
+      <div class="start-grid">
+        <form id="alert-form" class="start-way" aria-labelledby="alert-h">
+          <h3 id="alert-h">From an alert file</h3>
+          <p class="muted">The Alertmanager webhook JSON. Its text is saved as data and never run.</p>
+          <label>Alert file (.json)
+            <input id="alert-file" name="file" type="file" accept=".json,application/json">
+          </label>
+          <label>or paste the JSON
+            <textarea id="alert-text" name="text" rows="4" maxlength="500000" spellcheck="false"></textarea>
+          </label>
+          <button class="primary" type="submit">Triage this alert</button>
+        </form>
+        <div class="start-way">
+          <h3>From a Detection incident</h3>
+          <p class="muted">Pick it in the incident list at the top. Incidents Detection opens are triaged automatically; rerun them here.</p>
+          <div id="incident-list"></div>
+        </div>
+        <form id="service-form" class="start-way" aria-labelledby="service-h">
+          <h3 id="service-h">From a service and a time</h3>
+          <label>Service
+            <input name="service" list="service-list" required maxlength="63" pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,62}">
+          </label>
+          <datalist id="service-list"></datalist>
+          <label>When it was noticed (UTC)
+            <input name="at" type="datetime-local" required>
+          </label>
+          <label>Severity
+            <select name="severity"><option value="page">page</option><option value="ticket" selected>ticket</option><option value="info">info</option></select>
+          </label>
+          <button class="primary" type="submit">Open and triage</button>
+        </form>
+      </div>
+    </details>
+  </section>
+  <section id="coverage" class="panel coverage" aria-labelledby="coverage-h"></section>
+</main>
+</div>
+</div>
+<script src="{{ROOT}}/static/shared/base.js"></script>
+<script src="{{ROOT}}/static/triage/triage.js"></script>
+</body>
+</html>

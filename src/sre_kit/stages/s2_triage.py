@@ -47,8 +47,21 @@ from sre_kit.adapters.logs import (
     log_selector,
 )
 from sre_kit.adapters.prometheus import MetricsSource, covering_range
+from sre_kit.config import Config, TriageSettings
 from sre_kit.llm import LLMClient, deterministic_analysis
+from sre_kit.signals import CheckResult
+from sre_kit.stages.s2_evidence import (
+    ScopeSource,
+    build_scope,
+    build_symptom,
+    check_dependencies,
+    estimate_onset_from_data,
+    load_report,
+    verdict_detail,
+)
 from sre_kit.models import (
+    Finding,
+    RuledOut,
     AUTH_ERRORS,
     BASELINE_ERR,
     CANARY_ERR,
@@ -394,6 +407,12 @@ def triage(
     log_selector_template: str | None = None,
     trace_service: str | None = None,
     slow_ms: float = 500.0,
+    detection: list[CheckResult] | None = None,
+    detection_error: str | None = None,
+    config: Config | None = None,
+    scope: ScopeSource | None = None,
+    ruled_out: list[RuledOut] | None = None,
+    findings: list[Finding] | None = None,
 ) -> EvidenceBundle:
     """Assemble the evidence bundle for an incident and attach an analysis.
 
@@ -405,16 +424,34 @@ def triage(
     ``triage_error`` is set; change events are still listed so a person can see them.
     With ``llm=None`` the analysis is deterministic; otherwise the LLM explains the
     already-final verdict and any failure falls back to the deterministic text.
+
+    The onset is estimated from the samples (:func:`estimate_onset_from_data`). When it
+    is earlier than the default incident window, the windows move back so the baseline
+    is measured before the symptoms began. ``detection`` (the nine signal groups),
+    ``config`` (dependencies, scope labels) and ``scope`` (per-label breakdown) feed the
+    Symptom, Scope, Dependencies and Load tiles; each is unknown with the reason when
+    missing. ``ruled_out`` changes are never ranked; ``findings`` are listed as a
+    person's evidence and never change the score.
     """
     cfg = cfg or TriageConfig()
+    settings = config.triage if config else TriageSettings()
+    svc = config.service(incident.service) if config else None
     windows = compute_windows(incident.started_at, cfg)
-    start, end = covering_range(windows.baseline_start, windows.incident_end)
+    start, end = covering_range(
+        min(windows.baseline_start,
+            incident.started_at - timedelta(minutes=settings.onset_search_minutes + cfg.baseline_minutes)),
+        windows.incident_end)
     triage_error: str | None = None
     try:
         frame = metrics.fetch(incident.service, incident.namespace, start, end)
     except Exception as exc:  # noqa: BLE001 - any metrics failure must degrade to "unknown", not lose the incident
         triage_error = f"Prometheus query failed: {type(exc).__name__}: {exc}"
         frame = MetricFrame(service=incident.service, start=start, series={})
+    onset_est = estimate_onset_from_data(frame, incident.started_at, cfg, search_minutes=settings.onset_search_minutes)
+    if triage_error:
+        onset_est.detail = f"metrics unavailable ({triage_error}); " + onset_est.detail.split("; ", 1)[-1]
+    if onset_est.method == "data" and onset_est.at < windows.incident_start:
+        windows = windows_from_onset(onset_est.at, incident.started_at, cfg)
     signals = run_checks(frame, windows, cfg)
     if triage_error:
         for sig in signals:
@@ -425,11 +462,19 @@ def triage(
         incident.started_at - timedelta(minutes=cfg.change_lookback_minutes),
         max(windows.incident_end, incident.started_at + timedelta(minutes=cfg.later_changes_minutes)),
     )
-    candidates = score_candidates(in_range, incident, signals, cfg, cutoff=cutoff)
-    later = sorted((c for c in in_range if c.timestamp > cutoff), key=lambda c: c.timestamp)
+    out_ids = {r.change_id for r in ruled_out or []}
+    all_scored = score_candidates(in_range, incident, signals, cfg, cutoff=cutoff)
+    candidates = [c for c in all_scored if c.change.id not in out_ids]
+    for i, cand in enumerate(candidates, start=1):
+        cand.rank = i
+    ruled = [r.model_copy(update={"candidate": next((c for c in all_scored if c.change.id == r.change_id), None)})
+             for r in ruled_out or []]
+    later = sorted((c for c in in_range if c.timestamp > cutoff and c.id not in out_ids), key=lambda c: c.timestamp)
     verdict, likely, reasons = decide_verdict(signals, candidates, cfg)
     if onset:
         reasons.append(f"symptoms began at {onset:%H:%M}Z (first sample over threshold)")
+    if ruled:
+        reasons.append(f"ruled out by a person and not ranked: {', '.join(r.change_id for r in ruled)}")
     if later:
         reasons.append(f"{len(later)} change(s) made after symptoms began are listed separately and cannot be the cause")
     bundle = EvidenceBundle(
@@ -447,9 +492,29 @@ def triage(
                                    windows) if logs else None),
         traces=(collect_trace_evidence(traces, trace_service or incident.service, windows, slow_ms=slow_ms)
                 if traces else None),
+        onset=onset_est,
+        ruled_out=ruled,
+        findings=list(findings or []),
+        weights={"proximity": cfg.w_proximity, "class": cfg.w_class, "service": cfg.w_service},
     )
+    bundle.symptom = build_symptom(incident.service, signals, detection, detection_error=detection_error)
+    bundle.capacity = load_report(frame, windows, signals, cfg, surge_ratio=settings.surge_ratio)
+    if triage_error:
+        bundle.capacity = bundle.capacity.model_copy(update={"verdict": "unknown",
+                                                     "detail": f"metrics unavailable ({triage_error})"})
+    bundle.dependencies = check_dependencies(incident.service, svc, bundle.symptom, detection)
+    bundle.scope = build_scope(incident.service, svc, config or Config(), windows, bundle.symptom, detection,
+                               scope, cfg, labels=settings.scope_labels)
+    bundle.verdict_detail = verdict_detail(bundle)
     bundle.analysis = llm.analyze(bundle) if llm else deterministic_analysis(bundle)
     return bundle
+
+
+def windows_from_onset(onset: datetime, alert_at: datetime, cfg: TriageConfig) -> AnalysisWindows:
+    """Windows that start at a data-estimated onset (the baseline is the stretch before it)."""
+    end = max(onset + timedelta(minutes=cfg.context_minutes), alert_at)
+    return AnalysisWindows(baseline_start=onset - timedelta(minutes=cfg.baseline_minutes), baseline_end=onset,
+                           incident_start=onset, incident_end=end)
 
 
 def failed_bundle(incident: Incident, cfg: TriageConfig, reason: str) -> EvidenceBundle:

@@ -240,6 +240,143 @@ class TraceEvidence(BaseModel):
     traces: list[TraceRef] = Field(default_factory=list)
 
 
+class SymptomCheck(BaseModel):
+    """One check inside a symptom group, already judged (by Python or PromQL)."""
+
+    check: str
+    title: str
+    service: str
+    state: SignalState
+    value: str = ""
+    reason: str = ""
+    source: str = "triage"
+
+
+class SymptomGroup(BaseModel):
+    """One signal group for the incident's service: fired, quiet or unknown, with the reason."""
+
+    group: str
+    title: str
+    state: SignalState
+    detail: str
+    checks: list[SymptomCheck] = Field(default_factory=list)
+
+
+class Symptom(BaseModel):
+    """What is failing, from every signal group (missing data is unknown, never quiet)."""
+
+    headline: str
+    groups: list[SymptomGroup] = Field(default_factory=list)
+    #: why the detection signals could not be evaluated, when they could not
+    detection_error: str | None = None
+
+
+class OnsetEstimate(BaseModel):
+    """When the symptoms started: from the data, or assumed (with the reason)."""
+
+    at: AwareDatetime
+    method: Literal["data", "assumed"]
+    detail: str
+    series: str | None = None
+    #: minutes between onset and the alert
+    minutes_before_alert: float = 0.0
+
+
+class ScopeValue(BaseModel):
+    """One label value (an endpoint, a version, a pod...) and how its error ratio moved."""
+
+    value: str
+    baseline_ratio: float | None = None
+    observed_ratio: float | None = None
+    observed_rps: float | None = None
+    affected: bool = False
+
+
+class ScopeDimension(BaseModel):
+    """Which values of one dimension are affected and which are not."""
+
+    dimension: Literal["services", "clusters", "endpoints", "versions", "pods"]
+    label: str = ""
+    state: Literal["known", "unknown", "not_connected"] = "unknown"
+    reason: str = ""
+    query: str = ""
+    affected: list[ScopeValue] = Field(default_factory=list)
+    unaffected: list[ScopeValue] = Field(default_factory=list)
+
+
+class DependencyStatus(BaseModel):
+    """A configured upstream (caller) or downstream (dependency) service and its state."""
+
+    service: str
+    direction: Literal["depends_on", "called_by"]
+    state: SignalState
+    detail: str
+
+
+class DependencyReport(BaseModel):
+    """Whether the fault starts in this service or elsewhere."""
+
+    conclusion: Literal["here", "elsewhere", "unknown", "not_configured"]
+    detail: str
+    services: list[DependencyStatus] = Field(default_factory=list)
+
+
+class LoadReport(BaseModel):
+    """Traffic surge or fault: request rate and error ratio, baseline against incident."""
+
+    verdict: Literal["surge", "fault", "surge_and_fault", "neither", "unknown"]
+    detail: str
+    baseline_rps: float | None = None
+    observed_rps: float | None = None
+    baseline_error_ratio: float | None = None
+    observed_error_ratio: float | None = None
+    peak_saturation: float | None = None
+    saturation_series: str | None = None
+
+
+class PastIncident(BaseModel):
+    """An earlier incident that looks like this one, and what fixed it."""
+
+    incident_id: str
+    service: str
+    started_at: AwareDatetime
+    similarity: float
+    matched: list[str] = Field(default_factory=list)
+    fix: str
+    verdict: str | None = None
+
+
+class RuledOut(BaseModel):
+    """A suspect change a person ruled out: kept visible, never ranked."""
+
+    change_id: str
+    reason: str
+    by: str
+    at: AwareDatetime
+    candidate: CandidateScore | None = None
+
+
+class Finding(BaseModel):
+    """Something a person found, added to the evidence (shown as theirs, never scored)."""
+
+    text: str
+    stance: Literal["supports", "contradicts", "context"] = "context"
+    change_id: str | None = None
+    by: str
+    at: AwareDatetime
+
+
+class VerdictDetail(BaseModel):
+    """The verdict's evidence: for, against, what couldn't be checked, and a read-only confirm command."""
+
+    evidence_for: list[str] = Field(default_factory=list)
+    evidence_against: list[str] = Field(default_factory=list)
+    not_checked: list[str] = Field(default_factory=list)
+    #: findings people added as context (neither for nor against)
+    context: list[str] = Field(default_factory=list)
+    confirm_command: str = ""
+
+
 class EvidenceBundle(BaseModel):
     """Everything known about an incident, saved as JSON between stages."""
 
@@ -262,6 +399,18 @@ class EvidenceBundle(BaseModel):
     #: error logs by pattern and slow/failed traces (None = backend not configured)
     logs: LogEvidence | None = None
     traces: TraceEvidence | None = None
+    #: Phase 5 triage tiles (None in bundles saved before them)
+    symptom: Symptom | None = None
+    onset: OnsetEstimate | None = None
+    scope: list[ScopeDimension] = Field(default_factory=list)
+    dependencies: DependencyReport | None = None
+    capacity: LoadReport | None = None
+    past_incidents: list[PastIncident] = Field(default_factory=list)
+    ruled_out: list[RuledOut] = Field(default_factory=list)
+    findings: list[Finding] = Field(default_factory=list)
+    verdict_detail: VerdictDetail | None = None
+    #: the scoring weights used, so the full score breakdown can be shown
+    weights: dict[str, float] = Field(default_factory=dict)
     #: set when the store saved it
     evidence_id: int | None = None
 
@@ -330,6 +479,11 @@ class EvidenceBundle(BaseModel):
                 {"kind": t.kind, "root": t.root, "duration_ms": t.duration_ms}
                 for t in (self.traces.traces[:5] if self.traces else [])
             ],
+            "symptom_groups_fired": [g.group for g in (self.symptom.groups if self.symptom else []) if g.state == "fired"],
+            "onset": {"at": self.onset.at.isoformat(), "method": self.onset.method} if self.onset else None,
+            "load": self.capacity.verdict if self.capacity else None,
+            "dependencies": self.dependencies.conclusion if self.dependencies else None,
+            "ruled_out_change_ids": [r.change_id for r in self.ruled_out],
         }
 
     def save(self, directory: Path) -> Path:

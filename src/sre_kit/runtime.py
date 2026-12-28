@@ -20,12 +20,13 @@ from sre_kit.adapters.changes import ChangeStore
 from sre_kit.adapters.logs import LogsBackend, LokiLogs, TempoTraces, TracesBackend
 from sre_kit.adapters.prometheus import MetricFrame, MetricsSource, PromClient, PrometheusMetricsSource
 from sre_kit.config import Config, load_config
-from sre_kit.demo import demo_config, demo_metrics, demo_store
+from sre_kit.demo import DemoLogs, DemoTraces, demo_config, demo_metrics, demo_scope, demo_store
 from sre_kit.llm import LLMClient, LLMConfig
 from sre_kit.paths import state_dir
 from sre_kit.models import EvidenceBundle
 from sre_kit.signal_sources import ArgoPoller, SignalEngine
 from sre_kit.stages.s1_detect import triage_incident
+from sre_kit.stages.s2_evidence import PromScope
 from sre_kit.stages.s2_triage import TriageConfig
 from sre_kit.store import IncidentStore
 
@@ -128,10 +129,28 @@ class Runtime:
 
     def triage(self, incident_id: str, *, actor: str | None = None, cfg: TriageConfig | None = None,
                llm: bool = True) -> EvidenceBundle | None:
-        """Triage a saved incident with every configured source."""
+        """Triage a saved incident with every configured source.
+
+        The nine signal groups are evaluated at the alert time (what was failing when it
+        fired); a failure there leaves the Symptom tile unknown with the reason. Demo mode
+        uses the demo logs, traces and scope, and never anything live.
+        """
+        rec = self.store.find_incident(incident_id)
+        detection, detection_error = None, None
+        if rec is not None:
+            try:
+                detection = self.signal_engine().evaluate(rec.incident.started_at)
+            except Exception as exc:  # noqa: BLE001 - one source failing must not stop triage
+                detection_error = f"signal evaluation failed: {type(exc).__name__}: {exc}"
+        if self.demo:
+            logs, traces, scope = DemoLogs(), DemoTraces(), demo_scope()
+        else:
+            prom = self.prom()
+            logs, traces, scope = self.logs(), self.traces(), PromScope(prom) if prom else None
         return triage_incident(self.store, incident_id, self.metrics(), self.changes(),
                                llm=self.llm() if llm else None, cfg=cfg, config=self.config, actor=actor,
-                               logs=self.logs(), traces=self.traces())
+                               logs=logs, traces=traces, detection=detection, detection_error=detection_error,
+                               scope=scope)
 
     def changes(self) -> ChangeStore:
         """The change-event store (demo: re-seeded with the demo events once per process)."""

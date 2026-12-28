@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from typer.testing import CliRunner
 
 from sre_kit.stages.s5_prevent import Level, exit_code, scan
 

@@ -1,0 +1,25 @@
+{
+  "_comment": "Demo scope for checkout: per label value, [baseline error ratio, incident error ratio, incident rps]. Errors are 5xx plus 401/403.",
+  "checkout": {
+    "cluster": {
+      "prod-eu-1": [0.004, 0.291, 60.1],
+      "prod-us-1": [0.004, 0.005, 59.6]
+    },
+    "route": {
+      "/api/checkout": [0.003, 0.362, 44.8],
+      "/api/cart": [0.004, 0.181, 39.7],
+      "/api/orders": [0.005, 0.006, 15.4],
+      "/healthz": [0.0, 0.0, 19.8]
+    },
+    "version": {
+      "2.13.4": [0.004, 0.149, 60.3],
+      "2.14.0": [0.004, 0.142, 59.4]
+    },
+    "pod": {
+      "checkout-6f9c7d-a1x2": [0.004, 0.288, 30.2],
+      "checkout-6f9c7d-b3y4": [0.004, 0.294, 29.9],
+      "checkout-6f9c7d-c5z6": [0.004, 0.005, 29.7],
+      "checkout-6f9c7d-d7w8": [0.004, 0.004, 29.9]
+    }
+  }
+}

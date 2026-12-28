@@ -220,3 +220,53 @@ Each entry: what was chosen and why (usually: the simpler option).
     sample service's `kubernetes-pods` job doesn't exist.
 56. **Fluent Bit's config is not validated offline** (there is no macOS binary). Loki,
     Tempo, the collector and Prometheus are each checked with their own binary.
+
+## Phase 5: Triage tool
+
+57. **Detection is evaluated at the alert time for triage.** The Symptom tile and the
+    dependency check use the same `SignalEngine` as tool 1, so "fired" means the same thing
+    in both. If that evaluation fails, every group is Unknown with the reason, never quiet.
+58. **Onset comes from the data; the windows move only when it's earlier.** The onset is
+    the start of the run of bad points (error ratio or p99 past their thresholds) that
+    ends at the alert, searched back `triage.onset_search_minutes` (60). The incident
+    window moves only when that start is earlier than alert−10 min. A later start leaves
+    the windows alone: the alert itself proves something was wrong by then. With no data
+    the onset is "assumed" and the tile says Unknown.
+59. **Scope.** "Errors" in the scope query means 5xx plus 401/403, the same classes the
+    error signals use. A value is *affected* when its error ratio is at least 1% and at
+    least 3× (`spike_ratio`) its own baseline. A label with no values, or only blank
+    values, is Unknown and names the `triage.scope_labels` setting to fix.
+60. **Dependencies.** `depends_on` lists the services this one calls (possible causes).
+    `called_by` lists its callers (impact only, never a cause).
+    - "Elsewhere": a service it calls is failing too.
+    - "Here": it is failing and every service it calls is healthy.
+    - Unknown: no data for a service it calls, or nothing configured in `depends_on`.
+61. **Load.** It's a surge when the request rate reaches 1.5× (`triage.surge_ratio`) its
+    baseline, a fault when the error ratio or latency signals fired, and both can hold at
+    once.
+62. **Past-incident similarity is fixed weights:** same service 0.4, same failure class
+    0.3, Jaccard overlap of the fired groups 0.2, same kind of likely change 0.1. An earlier
+    incident is listed when its score is at least 0.4. "What fixed it" is the resolve note
+    on its timeline, else its mitigation, else "not recorded".
+63. **Findings never score.** A finding (supports / contradicts / context) is shown in the
+    verdict's lists with its author. It is kept out of `llm_view()`, so free text can't
+    steer the model, and it never changes a score or rank. Ruling out a change removes it
+    from the ranking (kept, with its old score, in a "ruled out" list) and the rest rerank.
+    Rule-outs, restores, findings and added changes go in the append-only
+    `triage_inputs` table (SQLite triggers refuse UPDATE and DELETE).
+64. **A change added by hand has no rollback command.** Its id is `manual-<hex>`. It is
+    scored like any other change, but Mitigation can't roll it back automatically: the
+    text came from a person, not a source of record.
+65. **The load report field is `capacity`,** because `load` would shadow
+    `EvidenceBundle.load()`.
+66. **Triage runs in a background thread; the page polls.** One run per incident at a
+    time (a second request reports "already in progress"). The page polls every 1.5 s
+    while a run is going, else every 15 s, and keeps typed text across refreshes.
+67. **Times typed in the page are UTC** (the field is labeled so). An uploaded alert file
+    is read in the browser (≤500 kB) and ingested through the same path as the webhook,
+    so mapping, dedup and severity rules are identical.
+68. **Tile states.** A Verdict of "No likely change found" and a Changes tile with no
+    candidates are Needs attention: someone has to look. "Not enough data" is Unknown. One
+    tile whose builder fails shows Unknown with the error, and the other tiles still
+    render. Evidence saved before Phase 5 renders with Unknown tiles that say "Rerun
+    triage".

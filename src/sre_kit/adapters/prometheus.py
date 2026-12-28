@@ -213,5 +213,17 @@ class PromClient:
         except (KeyError, TypeError, ValueError) as exc:
             raise QueryError(explain_http_error("Prometheus", self.base_url, ValueError(str(exc)))) from exc
 
+    def range_labeled(self, promql: str, start: datetime, end: datetime,
+                      step: int) -> list[tuple[dict[str, str], list[tuple[float, float]]]]:
+        """Every series of a range query with its labels."""
+        data = self._get("/api/v1/query_range",
+                         {"query": promql, "start": start.timestamp(), "end": end.timestamp(), "step": step})
+        try:
+            result = data["result"]  # type: ignore[index]
+            return [({str(k): str(v) for k, v in (series.get("metric") or {}).items()},
+                     [(float(ts), float(v)) for ts, v in series["values"]]) for series in result]
+        except (KeyError, TypeError, ValueError, AttributeError) as exc:
+            raise QueryError(explain_http_error("Prometheus", self.base_url, ValueError(str(exc)))) from exc
+
     def close(self) -> None:
         self.client.close()
