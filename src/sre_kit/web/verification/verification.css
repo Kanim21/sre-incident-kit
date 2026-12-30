@@ -1,0 +1,33 @@
+/* Verification: nine tiles in a 3 x 3 board, short enough to fit at 1440x900 with the menu open. */
+body[data-tool="verification"] .board { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 1000px) { body[data-tool="verification"] .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { body[data-tool="verification"] .board { grid-template-columns: minmax(0, 1fr); } }
+body[data-tool="verification"] .tile { min-height: 104px; }
+body[data-tool="verification"] .tile.expanded { grid-column: 1 / -1; }
+body[data-tool="verification"] .tile > .tile-head { padding: 8px 12px 10px; gap: 2px; }
+body[data-tool="verification"] .tile .line { font-weight: 600; overflow-wrap: anywhere; }
+body[data-tool="verification"] .tile .reason { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;
+  overflow: hidden; overflow-wrap: anywhere; }
+body[data-tool="verification"] .tile.expanded .reason { -webkit-line-clamp: unset; }
+body[data-tool="verification"] .tile .source { font-size: 0.8rem; color: var(--muted); }
+body[data-tool="verification"] .layout .status { flex-wrap: wrap; }
+body[data-tool="verification"] .layout .status > * { flex: 0 1 auto; min-width: 0; }
+.lgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+@media (max-width: 900px) { .lgrid { grid-template-columns: minmax(0, 1fr); } }
+.lbox { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 8px; min-width: 0; margin-top: 10px; }
+.lbox h3, .lbox h4 { margin: 0; font-size: 1rem; }
+.lform { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.lform label, .lform input, .lform select, .lform textarea { width: 100%; }
+.lform .row, .body .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.lform .row select { width: auto; flex: 1 1 10rem; max-width: 28rem; }
+.lform > button, .lform .row > button { align-self: flex-start; width: auto; }
+.results { list-style: none; padding: 0; margin: 6px 0; }
+.results li { margin: 4px 0; overflow-wrap: anywhere; }
+.body td { overflow-wrap: anywhere; vertical-align: top; }
+.body td.mono { font-size: 0.85rem; }
+tr.regression td:first-child { border-left: 3px solid var(--warning); }
+tr.failed td:first-child { border-left: 3px solid var(--firing); }
+.regress { color: var(--warning); font-weight: 700; }
+.caveat { border-left: 3px solid var(--warning); padding-left: 8px; }
+.score-total { font-size: 1.2rem; font-weight: 700; }

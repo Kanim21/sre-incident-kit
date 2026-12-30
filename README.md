@@ -56,7 +56,7 @@ or `SRE_KIT_HOME`).
 | 3 Mitigate | `sre-kit mitigate [--execute]` | Maps the culprit to `argocd app rollback <app> <prev_id>`, `kubectl rollout undo deployment/<d> -n <ns> [--to-revision=N]`, or the rollback recorded with the change. |
 | 4 Learn | `sre-kit postmortem` | Blameless Markdown with Timeline, Impact & Burn Rate, Contributing Factors, What Worked / What Didn't, and Action Items / ADR. `--llm-summary` adds a clearly labeled narrative. |
 | 5 Prevent | `sre-kit check PATH` | Kubernetes workload basics, resilience and security, Terraform (parsed as HCL), and alert rules (PromQL, scraped jobs, runbooks, service labels). kube-linter, promtool, a Terraform scanner, Kustomize and Helm are used when installed. See [5 Prevention](#5-prevention). |
-| 6 Verify | `sre-kit gameday` | Replays a 401 spike after secret rotation, a 502 spike after an ingress timeout change, a memory flatline without a traffic spike, and a canary regression through Stages 1-3. |
+| 6 Verify | `sre-kit verify`, `sre-kit gameday` | Replays the four GameDay incidents, one break per signal group, four must-not-blame cases and five tool failures through the kit's own code. `sre-kit gameday` keeps its old four-scenario report. See [6 Verification](#6-verification). |
 
 Incident windows: the alert's `startsAt` is T0. The incident window runs from T0-10m for
 `--context-minutes` (15-30, default 20). The baseline is the 15 minutes before that.
@@ -145,7 +145,7 @@ The console has a menu with the six steps, numbered and in order, and Response b
 | 3 Mitigation | http://localhost:8000/mitigation | http://localhost:8003 |
 | 4 Learning | http://localhost:8000/learning | http://localhost:8004 |
 | 5 Prevention | http://localhost:8000/prevention | http://localhost:8005 |
-| 6 Verification | /verification (not built yet) | 8006 |
+| 6 Verification | http://localhost:8000/verification | http://localhost:8006 |
 | Response | /response (not built yet) | 8007 |
 
 - `/` is the overview: one card per step showing its state, what needs attention and
@@ -305,6 +305,38 @@ Set `scan.external_tools: false` to use the built-in checks only.
 To except one object on purpose, annotate it with the reason:
 `ignore-check.sre-kit/single-replica: "batch worker; one is enough"`. An empty reason
 doesn't count.
+
+### 6 Verification
+
+Nine tiles. Every result says where it came from: **Replay** (synthetic or recorded data run
+through the kit's own code) or **Live lab** (the `sre-kit-lab` kind cluster). A replay pass
+proves the tool's logic, not that a real system would survive.
+
+| Tile | What it does | Source |
+|---|---|---|
+| Logic replay | The four GameDay incidents, plus one break per signal group (all nine) | Replay |
+| Must not blame | A traffic surge with no bad change, an unrelated deploy, healthy metrics, a change made after the alert started: no change may be named | Replay |
+| Tool failures | Prometheus down and missing metrics (Unknown with the reason, never healthy), a webhook delivered three times (one incident), the LLM offline (same ranking, says so), hostile alert text (kept as data, no command from it) | Replay |
+| Live detection | Times how long each signal takes to fire after a break. You run `sre-kit lab prove` | Live lab |
+| Recovery | Breaks a signal with a bad rollout, runs Stage 3's rollback after you confirm, and times the recovery. You run `sre-kit lab recover <signal>` (errors, latency, saturation, canary, telemetry, logs_traces) | Live lab |
+| Alert path | Sends one alert labeled `sre_kit_test=<id>` through your Alertmanager, waits for it to become an incident, then resolves the alert. The incident is never closed for you | Live system (simulated in demo) |
+| Past incidents | Saves a triaged incident (alert, changes, metrics) as a scenario with the change you say really caused it, replays it, and links its postmortem | Replay (recorded incident) |
+| Drills | Timed practice for one person: the alert, the changes in time order (as change-1, change-2...) and the metrics, never the answer. Record the diagnosis, then see the score: cause 50, failure class 30, time 20 (full under 10 minutes, half under 20) | Practice |
+| Scorecard | Pass, fail and time per run against the case's previous run of the same kind. A regression is a case that passed and now fails, or is 1.5x and at least 1 s slower | Both, labelled |
+
+```bash
+sre-kit verify                          # every replay suite; exit 1 on any failure
+sre-kit verify --suite must-not-blame   # one suite (replay, must-not-blame, tool-failures, past)
+sre-kit verify alert-path               # asks you to type "send test alert"; --demo simulates it
+sre-kit lab prove                       # you run this, against sre-kit-lab only
+sre-kit lab recover errors              # you run this, against sre-kit-lab only; asks "roll back"
+```
+
+The alert path needs `verification.alertmanager.url` (and `token_env` if your
+Alertmanager wants a token). The test alert is a real alert: if your routes page on any
+alert for that service, it will page someone. It is sent only after you type the phrase,
+and never in demo mode. While a drill is open, every result that would give its answer away
+is hidden everywhere on the page, including the cases built from the same scenario.
 
 ## Detection pack and the kind lab
 

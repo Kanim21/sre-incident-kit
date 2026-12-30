@@ -412,3 +412,48 @@ Each entry: what was chosen and why (usually: the simpler option).
 101. **`sre-kit check` keeps its old behavior by default** (exit 1 on critical findings,
     the same formats). `--baseline FILE --new-only` fails on new findings only. With
     `scan.paths` set, a folder outside it is refused.
+
+## Phase 9: Verification tool
+
+102. **Triage now drops changes to services the alerting service doesn't depend on.** The
+    new "unrelated deploy" must-not-blame case showed that a deploy to an unrelated service
+    in the window could be named. `decide_verdict` now ignores a candidate whose service is
+    neither the alerting service nor in its `depends_on`. This changes Stage 2's behavior.
+103. **Live detection and Recovery run only from the CLI, by you, against `sre-kit-lab`.**
+    `sre-kit lab prove` and `sre-kit lab recover` record their results on the scorecard
+    (mode `lab`). The page shows the commands and never runs them. Recovery is offered only
+    for signals a rollout can break and undo.
+104. **Recovery uses Stage 3's own rollback command** (`kubectl rollout undo ... --to-revision`)
+    built from a change event for the bad rollout, so the lab proves the code you'd use in an
+    incident. It asks you to type "roll back"; if you decline, the lab is restored and
+    nothing is recorded.
+105. **The alert path needs the typed phrase "send test alert", every time,** on the page and
+    in the CLI, and warns that a real Alertmanager route may page someone. The alert is
+    labeled `sre_kit_test=<id>`, says in its annotations that it isn't a real problem, and is
+    resolved after the check. The incident it creates is never closed by the kit. In demo
+    mode the alert goes straight into the demo database and the result says "Simulated".
+    The kind lab has no Alertmanager, so the lab config doesn't set one.
+106. **Every result names its source:** "Replay (synthetic data)", "Replay (recorded
+    incident)", "Live lab (sre-kit-lab)", "Live system" or "Simulated (demo: nothing sent)".
+    Every replay tile repeats that a replay pass proves logic, not survival.
+107. **The scorecard compares a case with its previous run of the same mode,** so a replay
+    is never compared with a lab run. A regression is pass-then-fail, or 1.5x and at least
+    1 s slower (smaller jumps are timing noise).
+108. **Drills hide the answer everywhere while open:** the scenario's results, the cases built
+    from the same scenario (the tool failures use the auth scenario), and the scenario keys,
+    which are replaced with opaque ids. The alert summary is replaced with a neutral
+    "<alert> firing on <service>" because the GameDay summary named the scenario. Changes are
+    shown in time order as change-1, change-2... because their ids can name the scenario.
+    One answer per drill; drills and answers are append-only.
+109. **Drill scoring: cause 50, failure class 30, time 20** (full under 10 minutes, half under
+    20). When no change caused the scenario, "no change" earns the cause points and "no
+    failure class" earns the class points, so the total is still out of 100.
+110. **A past incident is saved with the cause a person names,** chosen from the changes the
+    kit saw, or "no change". The kit's own pick is preselected but not assumed. Saved
+    scenarios are append-only, keyed by incident id, and link to the incident's postmortem
+    in Learning.
+111. **The first visit runs the three built-in replay suites once** when no result exists, so
+    the tiles are never empty. They take about a second, read nothing outside the process
+    and send nothing.
+112. **`gameday_runs` accepts the mode `live`** as well as `replay` and `lab`, for the alert
+    path against a real Alertmanager.

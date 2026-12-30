@@ -34,6 +34,8 @@ explain it: the ranking and verdict are final before the LLM is called.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -337,8 +339,13 @@ def estimate_onset(frame: MetricFrame, w: AnalysisWindows, signals: list[SignalR
 
 
 def decide_verdict(signals: list[SignalReport], candidates: list[CandidateScore],
-                   cfg: TriageConfig) -> tuple[str, str | None, list[str]]:
-    """The deterministic verdict: a likely change only with a fired signal, a matching kind and a minimum score."""
+                   cfg: TriageConfig, *, depends_on: Iterable[str] = ()) -> tuple[str, str | None, list[str]]:
+    """The deterministic verdict: a likely change only with a fired signal, a matching kind and a minimum score.
+
+    A change to another service can be the likely change only when the alerting service
+    lists that service in ``depends_on``. Otherwise it stays ranked and visible, but it is
+    never named, so Mitigation never proposes rolling back an unrelated service.
+    """
     fired = [s for s in signals if s.fired]
     unknown = [s for s in signals if s.unknown]
     if not fired:
@@ -348,18 +355,26 @@ def decide_verdict(signals: list[SignalReport], candidates: list[CandidateScore]
         if unknown:
             reasons.append("could not check: " + ", ".join(s.name for s in unknown))
         return "no_likely_change", None, reasons
-    matching = [c for c in candidates if c.matched_class is not None]
+    deps = set(depends_on)
+    other = [c for c in candidates if c.matched_class is not None and c.service_match < 1.0
+             and c.change.service not in deps]
+    matching = [c for c in candidates if c.matched_class is not None and c not in other]
+    unrelated = (f"not named: {', '.join(sorted({c.change.service for c in other}))} "
+                 "is not listed in this service's depends_on") if other else None
     if not candidates:
         return "no_likely_change", None, ["no change events in the lookback window before onset"]
     if not matching:
-        return "no_likely_change", None, [
-            "fired: " + ", ".join(s.name for s in fired),
-            "no change in the lookback window has a kind that matches the fired failure class",
-        ]
+        reasons = ["fired: " + ", ".join(s.name for s in fired)]
+        if unrelated:
+            reasons.append("the only changes whose kind matches are to other services; " + unrelated)
+        else:
+            reasons.append("no change in the lookback window has a kind that matches the fired failure class")
+        return "no_likely_change", None, reasons
     best = matching[0]
     if best.score < cfg.min_likely_score:
         return "no_likely_change", None, [
             f"best matching change {best.change.id} scores {best.score:.2f}, below the minimum {cfg.min_likely_score:.2f}",
+            *([unrelated] if unrelated else []),
         ]
     return "likely_change", best.change.id, [
         f"{best.change.id}: {'; '.join(best.reasons)}; score {best.score:.2f} >= {cfg.min_likely_score:.2f}",
@@ -470,7 +485,7 @@ def triage(
     ruled = [r.model_copy(update={"candidate": next((c for c in all_scored if c.change.id == r.change_id), None)})
              for r in ruled_out or []]
     later = sorted((c for c in in_range if c.timestamp > cutoff and c.id not in out_ids), key=lambda c: c.timestamp)
-    verdict, likely, reasons = decide_verdict(signals, candidates, cfg)
+    verdict, likely, reasons = decide_verdict(signals, candidates, cfg, depends_on=svc.depends_on if svc else ())
     if onset:
         reasons.append(f"symptoms began at {onset:%H:%M}Z (first sample over threshold)")
     if ruled:

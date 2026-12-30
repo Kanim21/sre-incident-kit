@@ -174,7 +174,7 @@ CREATE TABLE IF NOT EXISTS gameday_runs (
     batch       TEXT NOT NULL,
     scenario    TEXT NOT NULL,
     category    TEXT NOT NULL,
-    mode        TEXT NOT NULL,                  -- replay | lab
+    mode        TEXT NOT NULL,                  -- replay | lab | live
     passed      INTEGER NOT NULL,
     duration_ms REAL NOT NULL,
     data        TEXT NOT NULL
@@ -335,6 +335,38 @@ CREATE TABLE IF NOT EXISTS adr_drafts (
     author      TEXT,
     created_at  TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS verify_scenarios (     -- past incidents turned into repeatable replays (append-only)
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    key         TEXT NOT NULL UNIQUE,
+    incident_id TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    expected    TEXT,                           -- change id a person named as the cause, or NULL for "none"
+    data        TEXT NOT NULL,                  -- alert payload, changes, metric frame, service config
+    created_by  TEXT,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS drills (               -- timed practice runs; the answer stays hidden until scored
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    scenario    TEXT NOT NULL,
+    person      TEXT NOT NULL,
+    started_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS drill_answers (
+    drill_id    INTEGER PRIMARY KEY,
+    change_id   TEXT,                           -- NULL: "no change caused this"
+    failure_class TEXT,
+    diagnosis   TEXT NOT NULL,
+    answered_at TEXT NOT NULL,
+    score       TEXT NOT NULL                   -- JSON: culprit/class/time and the total
+);
+CREATE TRIGGER IF NOT EXISTS verify_scenarios_no_update BEFORE UPDATE ON verify_scenarios
+BEGIN SELECT RAISE(ABORT, 'verify scenarios are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS verify_scenarios_no_delete BEFORE DELETE ON verify_scenarios
+BEGIN SELECT RAISE(ABORT, 'verify scenarios are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS drill_answers_no_update BEFORE UPDATE ON drill_answers
+BEGIN SELECT RAISE(ABORT, 'drill answers are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS drill_answers_no_delete BEFORE DELETE ON drill_answers
+BEGIN SELECT RAISE(ABORT, 'drill answers are append-only'); END;
 """
 
 
@@ -878,9 +910,9 @@ class IncidentStore:
 
     def save_gameday_run(self, batch: str, scenario: str, *, category: str, mode: str, passed: bool,
                          duration_ms: float, data: dict[str, Any]) -> None:
-        """Record one scenario result. ``mode`` is replay (synthetic data) or lab (live kind cluster)."""
-        if mode not in ("replay", "lab"):
-            raise ValueError("mode must be replay or lab")
+        """Record one scenario result. ``mode`` is replay (synthetic data), lab (the kind cluster) or live."""
+        if mode not in ("replay", "lab", "live"):
+            raise ValueError("mode must be replay, lab or live")
         with self.tx() as c:
             c.execute("INSERT INTO gameday_runs (ts, batch, scenario, category, mode, passed, duration_ms, data) "
                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -893,6 +925,58 @@ class IncidentStore:
         for r in self.query("SELECT * FROM gameday_runs ORDER BY id DESC LIMIT ?", (limit,)):
             d = dict(r)
             d["passed"], d["data"] = bool(d["passed"]), json.loads(d["data"])
+            out.append(d)
+        return out
+
+    # -- verification: past-incident scenarios and drills (append-only) ------------------------
+
+    def add_verify_scenario(self, key: str, incident_id: str, *, title: str, expected: str | None,
+                            data: dict[str, Any], created_by: str | None) -> int:
+        """Save a past incident as a repeatable scenario. A key is used once; nothing is overwritten."""
+        with self.tx() as c:
+            if c.execute("SELECT 1 FROM verify_scenarios WHERE key = ?", (key,)).fetchone():
+                raise ValueError(f"scenario {key!r} already exists")
+            cur = c.execute("INSERT INTO verify_scenarios (key, incident_id, title, expected, data, created_by, "
+                            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            (key, incident_id, title, expected, json.dumps(data, default=str), created_by,
+                             iso(utcnow())))
+            return int(cur.lastrowid or 0)
+
+    def verify_scenarios(self) -> list[dict[str, Any]]:
+        """Every saved past-incident scenario, oldest first."""
+        out = []
+        for r in self.query("SELECT * FROM verify_scenarios ORDER BY id"):
+            d = dict(r)
+            d["data"] = json.loads(d["data"])
+            out.append(d)
+        return out
+
+    def start_drill(self, scenario: str, person: str, *, at: datetime | None = None) -> int:
+        with self.tx() as c:
+            cur = c.execute("INSERT INTO drills (scenario, person, started_at) VALUES (?, ?, ?)",
+                            (scenario, person, iso(at or utcnow())))
+            return int(cur.lastrowid or 0)
+
+    def answer_drill(self, drill_id: int, *, change_id: str | None, failure_class: str | None, diagnosis: str,
+                     score: dict[str, Any], at: datetime | None = None) -> None:
+        """Record a drill's diagnosis once. A second answer is refused."""
+        with self.tx() as c:
+            if not c.execute("SELECT 1 FROM drills WHERE id = ?", (drill_id,)).fetchone():
+                raise KeyError(f"no drill {drill_id}")
+            if c.execute("SELECT 1 FROM drill_answers WHERE drill_id = ?", (drill_id,)).fetchone():
+                raise ValueError("this drill was already answered")
+            c.execute("INSERT INTO drill_answers (drill_id, change_id, failure_class, diagnosis, answered_at, score) "
+                      "VALUES (?, ?, ?, ?, ?, ?)",
+                      (drill_id, change_id, failure_class, diagnosis, iso(at or utcnow()), json.dumps(score)))
+
+    def drills(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Drills, newest first, with the answer and score once answered."""
+        out = []
+        for r in self.query("SELECT d.*, a.change_id, a.failure_class, a.diagnosis, a.answered_at, a.score "
+                            "FROM drills d LEFT JOIN drill_answers a ON a.drill_id = d.id ORDER BY d.id DESC LIMIT ?",
+                            (limit,)):
+            d = dict(r)
+            d["score"] = json.loads(d["score"]) if d["score"] else None
             out.append(d)
         return out
 

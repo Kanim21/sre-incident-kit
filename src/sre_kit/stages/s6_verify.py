@@ -59,6 +59,9 @@ class Scenario:
     expected_verdict: str = "likely_change"
     group: str = "replay"
     labels: dict[str, str] = field(default_factory=dict)
+    #: a past incident's own alert payload and config (None: the synthetic GameDay ones)
+    payload: dict[str, Any] | None = None
+    config: Config | None = None
 
     @property
     def negative(self) -> bool:
@@ -67,6 +70,8 @@ class Scenario:
 
     def alert(self) -> dict[str, Any]:
         """Alertmanager webhook payload for this scenario."""
+        if self.payload is not None:
+            return self.payload
         return {
             "version": "4",
             "status": "firing",
@@ -250,13 +255,68 @@ def scenarios() -> list[Scenario]:
             expected_command=None,
             expected_verdict="no_likely_change",
         ),
+        Scenario(
+            key="must-not-blame-traffic-surge",
+            title="traffic surge with no bad change: CPU near the limit from load",
+            service="catalog",
+            burn_rate=6.0,
+            expected_severity=Severity.TICKET,
+            labels={"severity": "ticket"},
+            group="must-not-blame",
+            changes=[
+                _change("gd-surge-flag", 6, "feature_flag", "catalog", ChangeKind.FEATURE_FLAG,
+                        "flag holiday-banner 0% -> 100%"),
+                _change("gd-surge-deploy", 30, "kubectl", "catalog", ChangeKind.DEPLOY, "catalog:v2.8.1 -> v2.8.2 (docs only)",
+                        deployment="catalog", namespace="shop", previous_revision="12"),
+            ],
+            # traffic 2.6x with CPU following it: load, not a regression
+            frame=synth_frame("catalog", seed=6, after={RPS: 260.0, CPU_RATIO: 0.97}),
+            expected_culprit=None,
+            expected_class=None,
+            expected_command=None,
+            expected_verdict="no_likely_change",
+        ),
+        Scenario(
+            key="must-not-blame-unrelated-deploy",
+            title="502 spike while only another service deployed",
+            service="storefront",
+            burn_rate=14.4,
+            group="must-not-blame",
+            changes=[
+                _change("gd-unrel-deploy", 3, "argocd", "payments", ChangeKind.DEPLOY,
+                        "image payments:v8.1.0 -> v8.1.1", app="payments", namespace="shop", previous_history_id="41"),
+            ],
+            frame=synth_frame("storefront", seed=7, after={EDGE_ERRORS: 15.0}),
+            expected_culprit=None,
+            expected_class=None,
+            expected_command=None,
+            expected_verdict="no_likely_change",
+        ),
+        Scenario(
+            key="must-not-blame-change-after-onset",
+            title="401 spike that began before the only matching change",
+            service="checkout",
+            burn_rate=14.4,
+            group="must-not-blame",
+            changes=[
+                # the errors start 12 minutes before the alert; this rotation came 4 minutes later
+                _change("gd-after-secret", 8, "argocd", "checkout", ChangeKind.SECRET,
+                        "ExternalSecret checkout-db-credentials rotated (vault v13 -> v14)",
+                        app="checkout-secrets", namespace="shop", previous_history_id="89"),
+            ],
+            frame=synth_frame("checkout", seed=8, onset_min_before_alert=12, after={AUTH_ERRORS: 22.0}),
+            expected_culprit=None,
+            expected_class=None,
+            expected_command=None,
+            expected_verdict="no_likely_change",
+        ),
     ]
 
 
 def run_scenario(sc: Scenario, *, llm: LLMClient | None = None, cfg: TriageConfig | None = None,
                  config: Config | None = None) -> ScenarioResult:
     """Replay one scenario through Stages 1-3 (dry-run) and compare with expectations."""
-    config = config or gameday_config()
+    config = config or sc.config or gameday_config()
     errors: list[str] = []
     incidents = actionable(parse_webhook(sc.alert(), config=config))
     s1_ok = len(incidents) == 1 and incidents[0].service == sc.service and incidents[0].severity is sc.expected_severity

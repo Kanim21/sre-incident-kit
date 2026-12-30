@@ -266,6 +266,15 @@ class TempoEndpoint(Endpoint):
     trace_url: str | None = None
 
 
+class VerificationConfig(_Model):
+    """The alert-path check: a labeled test alert sent through Alertmanager after a person confirms."""
+
+    alertmanager: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_ALERTMANAGER_TOKEN"))
+    #: the service the test alert names (default: the first configured service)
+    test_service: str | None = None
+    alert_path_timeout_seconds: int = Field(default=180, ge=10, le=1800)
+
+
 class ServerConfig(_Model):
     """Dashboard and webhook protection."""
 
@@ -302,6 +311,7 @@ class Config(_Model):
     scan: ScanConfig = Field(default_factory=ScanConfig)
     poll: PollConfig = Field(default_factory=PollConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
+    verification: VerificationConfig = Field(default_factory=VerificationConfig)
     triage: TriageSettings = Field(default_factory=TriageSettings)
     learning: LearningSettings = Field(default_factory=LearningSettings)
     #: set at load time, never read from the file

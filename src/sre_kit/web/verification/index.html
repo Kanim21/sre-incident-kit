@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{CSRF}}">
+<meta name="sre-mode" content="{{MODE}}">
+<meta name="sre-root" content="{{ROOT}}">
+<meta name="sre-shell" content="{{SHELL}}">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="{{ROOT}}/static/shared/base.css">
+<link rel="stylesheet" href="{{ROOT}}/static/verification/verification.css">
+<link rel="icon" href="{{ROOT}}/static/shared/icon.svg" type="image/svg+xml">
+</head>
+<body data-tool="verification">
+{{DEMO_BANNER}}
+<a class="skip" href="#main">Skip to content</a>
+<div class="layout">
+<nav id="menu" class="side" aria-label="Tools">
+  <div class="side-head">
+    <a id="brand" class="brand" href="/">Incident Console</a>
+    <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="menu-list">Menu</button>
+  </div>
+  <ol id="menu-list" class="menu-list"><li class="hint">Loading the menu…</li></ol>
+</nav>
+<div class="wrap">
+<section id="progress" class="progress panel" hidden aria-label="Selected incident"></section>
+<header class="top">
+  <h1>{{HEADING}}</h1>
+  <p class="question">{{QUESTION}}</p>
+</header>
+<section id="status" class="status" role="status" aria-live="polite">Loading…</section>
+<main id="main">
+  <section aria-labelledby="board-h">
+    <h2 id="board-h" class="sr-only">Verification tiles</h2>
+    <div id="board" class="board"></div>
+  </section>
+  <section id="detail" class="panel" aria-labelledby="detail-h">
+    <div class="panel-head">
+      <h2 id="detail-h">Runs</h2>
+      <div class="form-row">
+        <label>Your name (recorded with each run and drill)
+          <input id="actor" maxlength="64" autocomplete="name" placeholder="on-call engineer">
+        </label>
+        <button id="run-all" type="button">Run all replays</button>
+      </div>
+    </div>
+    <p class="muted"><strong>Replay</strong> results come from recorded or synthetic data run through the kit's own code. <span id="caveat"></span> <strong>Live lab</strong> results come from <code>sre-kit lab prove</code> and <code>sre-kit lab recover</code>, which only you run, only against the kind cluster <code>sre-kit-lab</code>. This page never runs them.</p>
+    <div id="msg"></div>
+    <div id="batch"></div>
+  </section>
+  <section id="coverage" class="panel coverage" aria-labelledby="coverage-h"></section>
+</main>
+</div>
+</div>
+<script src="{{ROOT}}/static/shared/base.js"></script>
+<script src="{{ROOT}}/static/verification/verification.js"></script>
+</body>
+</html>

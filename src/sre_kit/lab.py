@@ -339,6 +339,92 @@ def prove(lab: Lab, tiles: Tiles, record: Callable[[str, dict[str, Any]], None],
     return results
 
 
+def rollout_signals() -> list[str]:
+    """Signals whose break is a new rollout (an env change), so a rollout undo can fix it."""
+    return [k for k, b in BREAKS.items() if not b.skip and b.steps and all(st[:2] == ("set", "env") for st in b.steps)]
+
+
+def _revision(lab: Lab, deployment: str) -> str:
+    out = lab.kubectl("get", f"deployment/{deployment}", "-o",
+                      "jsonpath={.metadata.annotations.deployment\\.kubernetes\\.io/revision}", quiet=True).stdout.strip()
+    if not out.isdigit():
+        raise LabError(f"couldn't read the revision of deployment/{deployment} (got {out!r})")
+    return out
+
+
+def recover(lab: Lab, tiles: Tiles, record: Callable[[str, dict[str, Any]], None], signal: str, *,
+            config: Any, confirm: Callable[[list[str]], bool], fire_timeout: float = 900,
+            recover_timeout: float = 900, poll: float = 15) -> ProofResult:
+    """Break a signal with a rollout, then fix it with Stage 3's own rollback and prove recovery.
+
+    1. The tile must not be firing (or Unknown) before the break.
+    2. Each deployment's revision is read, then the break rolls out a bad version.
+    3. Once the tile fires, Stage 3 builds the rollback command for that change and checks
+       it against the lab config, exactly as it would for a real incident.
+    4. A person confirms the exact commands (every time, with no way to skip it), and they
+       run through the lab's guarded kubectl, only in kind-sre-kit-lab.
+    5. Proven only if the tile stops firing. On any failure the overlay is re-applied.
+    """
+    from sre_kit.models import ChangeEvent, ChangeKind
+    from sre_kit.stages.s3_mitigate import rollback_command, validate_command
+
+    if signal not in rollout_signals():
+        raise LabError(f"recover works on signals broken by a rollout: {', '.join(rollout_signals())}. "
+                       f"{signal!r} is not one of them")
+    b = BREAKS[signal]
+    lab.guard()
+    state, detail = tiles().get(signal, ("unknown", "no tile"))
+    if state == "firing":
+        return ProofResult(signal, False, {}, f"already firing before the break ({detail})")
+    if state in ("unknown", "not_configured"):
+        return ProofResult(signal, False, {}, f"{state} before the break: {detail}")
+    lab.say(f"-- {signal}: {b.how}")
+    lab.apply()
+    deployments = [st[2].split("/", 1)[1] for st in b.steps]
+    revisions = {d: _revision(lab, d) for d in deployments}
+    started = datetime.now().astimezone()
+    done = False
+    try:
+        for step in b.steps:
+            lab.kubectl(*step)
+        fired = _wait(lab, tiles, signal, lambda s: s == "firing", fire_timeout, poll)
+        if fired is None:
+            return ProofResult(signal, False, {}, f"the {signal} tile did not fire within {fire_timeout:.0f}s")
+        commands: list[tuple[str, str, str]] = []
+        for d, rev in revisions.items():
+            change = ChangeEvent(id=f"lab-{signal}-{d}", timestamp=utcnow(), source="kubectl", service="sample",
+                                 kind=ChangeKind.DEPLOY, diff_summary=b.how,
+                                 metadata={"deployment": d, "namespace": NAMESPACE, "previous_revision": rev})
+            cmd, why = rollback_command(change)
+            if not cmd:
+                return ProofResult(signal, False, {}, f"Stage 3 has no rollback for deployment/{d}: {why}")
+            try:
+                validate_command(cmd, config)
+            except ValueError as exc:
+                return ProofResult(signal, False, {}, f"Stage 3 refused {cmd!r}: {exc}")
+            commands.append((cmd, d, rev))
+        if not confirm([c for c, _, _ in commands]):
+            return ProofResult(signal, False, {}, "not confirmed: nothing was rolled back")
+        t0 = lab.clock()
+        for _cmd, d, rev in commands:
+            lab.kubectl("rollout", "undo", f"deployment/{d}", f"--to-revision={rev}")
+        for _cmd, d, _rev in commands:
+            lab.kubectl("rollout", "status", f"deployment/{d}", "--timeout=300s", check=False)
+        recovered = _wait(lab, tiles, signal, lambda s: s in ("healthy", "warning"), recover_timeout, poll)
+        if recovered is None:
+            return ProofResult(signal, False, {"fired_after_s": fired[0]},
+                               f"rolled back, but the {signal} tile did not recover within {recover_timeout:.0f}s")
+        out = {"break": b.how, "started": started.isoformat(timespec="seconds"), "fired_after_s": fired[0],
+               "fired_with": fired[1], "commands": [c for c, _, _ in commands],
+               "recovered_after_s": int(lab.clock() - t0), "recovered_state": recovered[2]}
+        record(signal, out)
+        done = True
+        return ProofResult(signal, True, out)
+    finally:
+        if not done:
+            lab.restore()
+
+
 def _wait(lab: Lab, tiles: Tiles, signal: str, done: Callable[[str], bool], timeout: float,
           poll: float) -> tuple[int, str, str] | None:
     """Poll the tile until ``done(state)``; return (seconds, detail, state) or None on timeout."""

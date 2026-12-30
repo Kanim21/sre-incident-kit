@@ -113,6 +113,13 @@ server:
   allowed_hosts: []
   max_body_bytes: 1048576
 
+verification:                           # 6 Verification: the Alert path tile (optional)
+  alertmanager:
+    url: null                           # e.g. http://alertmanager.monitoring:9093; must route to this kit's webhook
+    token_env: SRE_KIT_ALERTMANAGER_TOKEN
+  test_service: null                    # the service the test alert names (default: the first in services)
+  alert_path_timeout_seconds: 180       # how long to wait for the test alert to become an incident
+
 # Argo CD notifications -> POST /webhook/argocd (needs the webhook token). Example template:
 #
 #   service.webhook.sre-kit: |

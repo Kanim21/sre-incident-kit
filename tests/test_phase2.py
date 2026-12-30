@@ -221,7 +221,7 @@ def test_postmortem_versions_scans_and_gameday_runs(tmp_path: Path) -> None:
         store.save_gameday_run("b1", "bad-deploy", category="replay", mode="replay", passed=True, duration_ms=3, data={})
         assert store.gameday_runs()[0]["passed"] is True
         with pytest.raises(ValueError):
-            store.save_gameday_run("b1", "x", category="c", mode="live", passed=True, duration_ms=1, data={})
+            store.save_gameday_run("b1", "x", category="c", mode="production", passed=True, duration_ms=1, data={})
 
 
 def test_cli_records_gameday_and_postmortem(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

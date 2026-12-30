@@ -869,6 +869,8 @@ def lab_prove(
                 rt.store.add_proof("detection", group, environment=ENVIRONMENT, detail=detail)
             results.extend(prove(lab, engine_tiles(rt), record, signals=signal,
                                  fire_timeout=fire_timeout, recover_timeout=recover_timeout))
+            _record_lab_runs(rt.store, "live-detection", results, "Detection fires on a real break",
+                             lambda r: r.detail.get("fired_after_s"))
         finally:
             rt.close()
 
@@ -885,6 +887,147 @@ def lab_prove(
     console.print(table)
     if any(not r.ok and not r.detail.get("skipped") for r in results):
         raise typer.Exit(1)
+
+
+def _record_lab_runs(store, category: str, results: list, title: str, seconds) -> None:  # noqa: ANN001
+    """Record lab results on the Verification scorecard (mode lab; skipped signals are not runs)."""
+    import uuid
+
+    batch = f"lab-{category}-{utcnow():%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:6]}"
+    for r in results:
+        if r.detail.get("skipped"):
+            continue
+        secs = seconds(r)
+        store.save_gameday_run(batch, f"{category}-{r.signal}", category=category, mode="lab", passed=r.ok,
+                               duration_ms=float(secs or 0) * 1000,
+                               data={"title": f"{title}: {r.signal}", "signal": r.signal,
+                                     "detail": (f"took {secs}s" if r.ok else r.reason), **r.detail})
+
+
+@lab_app.command("recover")
+def lab_recover(
+    signal: Annotated[str, typer.Argument(help="errors, latency, saturation, canary, telemetry or logs_traces")],
+    fire_timeout: Annotated[int, typer.Option(help="Seconds to wait for the tile to fire.")] = 900,
+    recover_timeout: Annotated[int, typer.Option(help="Seconds to wait for it to recover after the rollback.")] = 900,
+    state: StateOpt = None, context: LabContextOpt = None,
+) -> None:
+    """Break a signal with a bad rollout, run Stage 3's rollback after you confirm it, and prove recovery."""
+    from sre_kit.lab import CONTEXT, ENVIRONMENT, engine_tiles, lab_runtime, recover
+
+    lab = _lab(state, context)
+    results: list = []
+
+    def confirm(commands: list[str]) -> bool:
+        console.print(f"Stage 3 proposes these commands for [bold]{CONTEXT}[/] (namespace sre-kit-lab only):")
+        for c in commands:
+            console.print(f"  {esc(c)}", highlight=False)
+        typed = typer.prompt("Type 'roll back' to run them now, anything else to stop", default="", show_default=False)
+        return typed.strip().lower() == "roll back"
+
+    def go() -> None:
+        rt = lab_runtime(state)
+        try:
+            def record(sig: str, detail: dict) -> None:
+                rt.store.add_proof("mitigation", "recovery", environment=ENVIRONMENT, detail={"signal": sig, **detail})
+                rt.store.add_proof("verification", "recovery", environment=ENVIRONMENT,
+                                   detail={"signal": sig, **detail})
+            res = recover(lab, engine_tiles(rt), record, signal, config=rt.config, confirm=confirm,
+                          fire_timeout=fire_timeout, recover_timeout=recover_timeout)
+            results.append(res)
+            _record_lab_runs(rt.store, "recovery", [res], "Mitigation recovers the service",
+                             lambda r: r.detail.get("recovered_after_s"))
+        finally:
+            rt.close()
+
+    _lab_call(go)
+    r = results[0]
+    if r.ok:
+        console.print(f"[green]recovered[/]: fired after {r.detail['fired_after_s']}s, recovered "
+                      f"{r.detail['recovered_after_s']}s after the rollback")
+        return
+    console.print(f"[red]not proven[/]: {esc(r.reason)} (the lab overlay was re-applied)")
+    raise typer.Exit(1)
+
+
+# --- Verification -------------------------------------------------------------------------------------
+
+
+verify_app = typer.Typer(help="Stage 6: verification replays and the alert-path check.", no_args_is_help=False)
+app.add_typer(verify_app, name="verify")
+
+
+@verify_app.callback(invoke_without_command=True)
+def verify(
+    ctx: typer.Context,
+    suite: Annotated[Optional[list[str]], typer.Option(
+        "--suite", help="replay, must-not-blame, tool-failures, past or all (repeatable; default all).")] = None,
+    state_dir_: StateOpt = None,
+    record: Annotated[bool, typer.Option("--record/--no-record", help="Save results for the scorecard.")] = True,
+) -> None:
+    """Stage 6: run the verification replays and print the results (nothing live is touched)."""
+    if ctx.invoked_subcommand:
+        return
+    from sre_kit import verification as vf
+    from sre_kit.store import IncidentStore
+
+    with IncidentStore(state_dir(state_dir_) / "incidents.db") as store:
+        try:
+            batch = vf.run_suites(store, suite or ["all"], actor="cli", record=record, label="cli")
+        except vf.VerificationError as exc:
+            _die(str(exc))
+        score = vf.scorecard(store) if record else None
+    regress = {r["scenario"]: r["regression"] for r in (score["runs"] if score else []) if r["batch"] == batch["batch"]}
+    table = Table(title=f"Verification: {vf.MODE_TEXT['replay']}")
+    for col in ("suite", "case", "result", "time", "detail"):
+        table.add_column(col)
+    for r in batch["results"]:
+        res = "[bold green]PASS[/]" if r["passed"] else "[bold red]FAIL[/]"
+        if regress.get(r["key"]):
+            res += f" [yellow]regression: {esc(regress[r['key']])}[/]"
+        table.add_row(vf.SUITES[r["category"]], esc(r["title"]), res, vf._secs(r["duration_ms"]), esc(r["detail"]))
+    console.print(table)
+    console.print(f"{batch['passed']}/{batch['total']} passed. {vf.CAVEAT}")
+    if batch["total"] == 0:
+        console.print("nothing to run (no past incidents saved yet?)")
+    raise typer.Exit(0 if batch["passed"] == batch["total"] else 1)
+
+
+@verify_app.command("alert-path")
+def verify_alert_path(
+    state_dir_: StateOpt = None,
+    config_path: ConfigOpt = None,
+    demo: Annotated[bool, typer.Option("--demo", help="Simulate it in the demo database; nothing is sent.")] = False,
+) -> None:
+    """Send one labeled test alert through Alertmanager and check that it becomes an incident."""
+    from sre_kit import verification as vf
+    from sre_kit.runtime import Runtime
+
+    rt = Runtime.open(state=state_dir_, config_path=config_path, demo=demo, no_llm=True)
+    try:
+        am = rt.config.verification.alertmanager.url
+        where = "the demo database (simulated, nothing is sent)" if demo else f"Alertmanager at {am or '(not set)'}"
+        service = vf.test_service(rt.config)
+        console.print(f"This sends one alert labeled {vf.TEST_LABEL}=<id> for service {esc(service or '-')} to "
+                      f"{esc(where)}. Alertmanager routes it like any alert: if a route sends it to a pager, "
+                      "it will page. The incident it opens stays open until a person resolves it.")
+        typed = typer.prompt(f"Type '{vf.CONFIRM_PHRASE}' to send it", default="", show_default=False)
+        try:
+            r = vf.run_alert_path(rt, actor="cli", confirm=typed,
+                                  sleep=time_sleep_with_dots)
+        except vf.VerificationError as exc:
+            _die(str(exc))
+    finally:
+        rt.close()
+    label = vf.MODE_TEXT[r.mode] + (" (simulated)" if demo else "")
+    console.print(f"{'[green]PASS[/]' if r.passed else '[red]FAIL[/]'} ({label}): {esc(r.detail)}")
+    raise typer.Exit(0 if r.passed else 1)
+
+
+def time_sleep_with_dots(s: float) -> None:
+    import time
+
+    console.print(".", end="")
+    time.sleep(s)
 
 
 if __name__ == "__main__":
