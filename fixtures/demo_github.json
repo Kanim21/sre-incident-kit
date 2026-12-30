@@ -1,0 +1,69 @@
+{
+  "_comment": "Demo GitHub: the checkout deploy repository. Served in-process; demo mode never reaches GitHub.",
+  "repos": {
+    "example-shop/checkout-deploy": {
+      "default_branch": "main",
+      "branches": {
+        "main": "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3"
+      },
+      "commits": {
+        "b77e0d2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+          "sha": "b77e0d2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "parents": [
+            {
+              "sha": "9c8b7a6bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            }
+          ],
+          "commit": {
+            "message": "Rotate checkout payment API key to vault version 8"
+          },
+          "files": [
+            {
+              "filename": "secrets/checkout-payment-api-key.yaml",
+              "status": "modified",
+              "patch": "@@ -10,1 +10,1 @@\n-      remoteRef: {key: shop/checkout/payment-api-key, version: \"7\"}\n+      remoteRef: {key: shop/checkout/payment-api-key, version: \"8\"}"
+            }
+          ]
+        },
+        "4f2a91cccccccccccccccccccccccccccccccccc": {
+          "sha": "4f2a91cccccccccccccccccccccccccccccccccc",
+          "parents": [
+            {
+              "sha": "1111111ddddddddddddddddddddddddddddddddd"
+            }
+          ],
+          "commit": {
+            "message": "checkout v2.3.2"
+          },
+          "files": [
+            {
+              "filename": "apps/checkout/image.yaml",
+              "status": "modified",
+              "patch": "@@ -1,1 +1,1 @@\n-image: registry.example.internal/checkout:v2.3.1\n+image: registry.example.internal/checkout:v2.3.2"
+            }
+          ]
+        }
+      },
+      "files": {
+        "9c8b7a6bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+          "secrets/checkout-payment-api-key.yaml": "apiVersion: external-secrets.io/v1beta1\nkind: ExternalSecret\nmetadata:\n  name: checkout-payment-api-key\n  namespace: shop\nspec:\n  secretStoreRef: {name: vault, kind: ClusterSecretStore}\n  data:\n    - secretKey: api-key\n      remoteRef: {key: shop/checkout/payment-api-key, version: \"7\"}\n",
+          "apps/checkout/image.yaml": "image: registry.example.internal/checkout:v2.3.2\n"
+        },
+        "b77e0d2aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+          "secrets/checkout-payment-api-key.yaml": "apiVersion: external-secrets.io/v1beta1\nkind: ExternalSecret\nmetadata:\n  name: checkout-payment-api-key\n  namespace: shop\nspec:\n  secretStoreRef: {name: vault, kind: ClusterSecretStore}\n  data:\n    - secretKey: api-key\n      remoteRef: {key: shop/checkout/payment-api-key, version: \"8\"}\n",
+          "apps/checkout/image.yaml": "image: registry.example.internal/checkout:v2.3.2\n"
+        },
+        "4f2a91cccccccccccccccccccccccccccccccccc": {
+          "apps/checkout/image.yaml": "image: registry.example.internal/checkout:v2.3.2\n"
+        },
+        "1111111ddddddddddddddddddddddddddddddddd": {
+          "apps/checkout/image.yaml": "image: registry.example.internal/checkout:v2.3.1\n"
+        },
+        "d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3": {
+          "secrets/checkout-payment-api-key.yaml": "apiVersion: external-secrets.io/v1beta1\nkind: ExternalSecret\nmetadata:\n  name: checkout-payment-api-key\n  namespace: shop\nspec:\n  secretStoreRef: {name: vault, kind: ClusterSecretStore}\n  data:\n    - secretKey: api-key\n      remoteRef: {key: shop/checkout/payment-api-key, version: \"8\"}\n",
+          "apps/checkout/image.yaml": "image: registry.example.internal/checkout:v2.3.2\n"
+        }
+      }
+    }
+  }
+}

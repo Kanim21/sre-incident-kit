@@ -129,7 +129,7 @@ The console has a menu with the six steps, numbered and in order, and Response b
 |---|---|---|
 | 1 Detection | http://localhost:8000/detection | http://localhost:8001 |
 | 2 Triage | http://localhost:8000/triage | http://localhost:8002 |
-| 3 Mitigation | /mitigation (not built yet) | 8003 |
+| 3 Mitigation | http://localhost:8000/mitigation | http://localhost:8003 |
 | 4 Learning | /learning (not built yet) | 8004 |
 | 5 Prevention | /prevention (not built yet) | 8005 |
 | 6 Verification | /verification (not built yet) | 8006 |
@@ -190,6 +190,61 @@ services:
   checkout: {namespace: shop, depends_on: [payments], called_by: [web]}
 triage:
   scope_labels: {clusters: cluster, endpoints: route, versions: version, pods: pod}
+```
+
+### 3 Mitigation
+
+Eight tiles for the selected incident:
+
+| Tile | What it shows |
+|---|---|
+| Options | Roll back, Git revert, scale, canary abort, flag off, failover and "wait and watch", each with its reason, risk and expected effect, ranked safest first. One is marked recommended |
+| Safety checks | Target exists, history exists, auto-sync and self-heal, database migrations since the target version, enough healthy replicas, another rollout in progress |
+| Preview | The exact command, the cluster context, the current and target version, and a real server dry run where the command has one (`kubectl rollout undo` and `scale`) |
+| Approval | Who approved, when, and why |
+| Execution | Progress, output and exit code |
+| Recovery | Watches the signals that fired for a set period: Recovered, Not recovered or Unknown. If not recovered, it offers the next option |
+| Hand-off | Writes the action, its result and the recovery state to the incident timeline for the Response tool. This tool never sends messages |
+| Audit log | Every preview, approval and execution, including refusals and failures. Append-only |
+
+The flow is: preview, dry run, type the service name, execute, record.
+- An approval expires after five minutes and works once.
+- An approval is void if the target changed since the preview.
+- Two tabs (or two processes) can't run the same target at once.
+- Warnings and Unknown checks must be accepted explicitly when you approve.
+
+Argo CD:
+- Argo CD refuses a rollback while automated sync is on, and self-heal undoes a direct
+  `kubectl` change.
+- For those apps, the kit blocks the rollback or scale, recommends a **Git revert**, and
+  says why.
+- It never turns auto-sync or self-heal off.
+
+Copy only:
+- Terraform, feature-flag and failover actions are always copy-only. You do them
+  yourself, then record what you did, and the kit watches recovery.
+- For a Git revert, the kit can also open a **draft** pull request on a new `sre-kit/`
+  branch. It does this only after you type the repository and branch and confirm that you
+  read the diff.
+- It never merges, approves or pushes to the default branch. It needs
+  `services.<name>.git_repo` and `$SRE_KIT_GITHUB_TOKEN`.
+
+Execution:
+- Execution is off by default. See "Enabling execution safely" below.
+- Demo mode only simulates: nothing runs, and the draft PR goes to an in-process fake.
+- The kit never closes an incident.
+
+Enabling execution safely:
+
+```yaml
+execution:
+  enabled: true
+  kube_context: kind-sre-kit-lab   # always passed as --context; never the current context
+  approval_ttl_seconds: 300        # at most 300
+  recovery_window_minutes: 5
+argocd: {url: https://argocd.example, token_env: SRE_KIT_ARGOCD_TOKEN}
+services:
+  checkout: {git_repo: example-shop/checkout-deploy, failover: "1. ... 2. ..."}
 ```
 
 ## Detection pack and the kind lab

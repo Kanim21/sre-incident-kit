@@ -13,6 +13,11 @@ services:
     probe_targets: [https://shop.example.internal/healthz]
     depends_on: [payments]
     called_by: [search]
+    git_repo: example-shop/checkout-deploy
+    failover: |
+      1. Confirm the eu-west checkout deployment is healthy: https://grafana.example.internal/d/checkout-eu
+      2. In the DNS console, set shop.example.internal weight eu-west=100, us-east=0
+      3. Watch the checkout error ratio for 10 minutes
   search:
     namespace: shop
     argocd_apps: [search]

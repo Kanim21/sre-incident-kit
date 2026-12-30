@@ -270,3 +270,52 @@ Each entry: what was chosen and why (usually: the simpler option).
     tile whose builder fails shows Unknown with the error, and the other tiles still
     render. Evidence saved before Phase 5 renders with Unknown tiles that say "Rerun
     triage".
+
+## Phase 6: Mitigation tool
+
+69. **"Safest first" ranks by usability, then risk, then expected effect.** Usable options
+    come first, then blocked ones, then unavailable ones. Within each group, lower risk
+    ranks first. The *recommended* option is marked separately: it is the first usable
+    option expected to help (likely or possible). So a low-risk flag-off whose effect is
+    "unlikely" can rank above a medium-risk rollback, while the rollback or Git revert is
+    still the one recommended.
+70. **Auto-sync and self-heal are checks, not settings.** An Argo CD rollback of an app
+    with automated sync fails its check, and so does a direct `kubectl` change to a
+    workload whose app has self-heal on. Both are blocked, and the Git revert is
+    recommended with the reason. Auto-sync only (without self-heal) is a warning for
+    `kubectl`, because it would revert at the next sync. The kit has no code path that
+    changes an app's sync policy.
+71. **Approval binds to a preview hash.** The hash covers the argv, the context, the
+    current version, the target version and the live revision stamp. The approval is
+    stored with that hash, and execution recomputes it from fresh cluster reads. Any
+    difference voids the approval. Spending an approval is a single conditional UPDATE
+    (unused, not void, unexpired), so it works exactly once. A row in `executions` keyed by
+    kind/namespace/name locks the target across tabs and processes. A lock older than the
+    command timeout plus 60 s is treated as stale.
+72. **Dry run only where the tool has one.** `kubectl rollout undo` and `kubectl scale`
+    get `--dry-run=server`, against the fixed context. `argocd app rollback` and
+    `kubectl argo rollouts abort` have no dry run, so the preview says so and shows the
+    history entry it restores. Approval requires a passing dry run whenever one exists.
+73. **Recovery uses the same checks as triage.** The kit re-runs `run_checks` on the
+    signals that fired. The verdict uses the second half of the watch period, so the
+    change has time to settle. Still firing is Not recovered. No data is Unknown, never
+    Recovered. In demo, recovery is simulated and labeled: only a rollback or revert of
+    the likely change recovers. A watch still marked "watching" a minute past its end
+    (because the tool stopped) shows as Unknown, with a "Watch again" button.
+74. **Copy-only actions are recorded by hand.** For Terraform, flags, failover and a
+    revert merged outside the kit, you write one line saying what you did. The kit records
+    it as a manual run and then watches recovery. "Wait and watch" needs no note.
+75. **Hand-off is a timeline entry.** It is written automatically when a watch ends, and
+    can also be added with a button. An identical text is not added twice. The Response
+    tool reads it; Mitigation imports no messaging code.
+76. **Draft PRs are built by the kit, not by `git`.** The revert is computed from the
+    commit's patch. It refuses merges, root commits, renames, more than 20 files, and files
+    changed since the commit. It is written through the GitHub contents API to a new
+    `sre-kit/revert-<sha>` branch. The client refuses any path containing merge, reviews,
+    approve or protection, and any write to a branch outside `sre-kit/` or to the default
+    branch. Opening needs the typed repository and branch plus the diff id, and works once
+    per prepared draft.
+77. **Live cluster reads go through the configured context only.** With no
+    `execution.kube_context`, every check is Unknown with that reason; the kit never falls
+    back to the current context. Demo reads come from `fixtures/demo_cluster.json`.
+

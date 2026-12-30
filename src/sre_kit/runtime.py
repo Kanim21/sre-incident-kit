@@ -22,7 +22,7 @@ from sre_kit.adapters.prometheus import MetricFrame, MetricsSource, PromClient, 
 from sre_kit.config import Config, load_config
 from sre_kit.demo import DemoLogs, DemoTraces, demo_config, demo_metrics, demo_scope, demo_store
 from sre_kit.llm import LLMClient, LLMConfig
-from sre_kit.paths import state_dir
+from sre_kit.paths import fixtures_dir, state_dir
 from sre_kit.models import EvidenceBundle
 from sre_kit.signal_sources import ArgoPoller, SignalEngine
 from sre_kit.stages.s1_detect import triage_incident
@@ -161,6 +161,35 @@ class Runtime:
                 else:
                     self._changes = ChangeStore(self.state / "changes.db")
             return self._changes
+
+    def cluster_facts(self):  # noqa: ANN201 - ClusterFacts
+        """Read-only facts about rollback targets: the demo cluster fixture, or kubectl and Argo CD.
+
+        kubectl reads always name ``execution.kube_context``; with none set every read is
+        Unknown with that reason, so the kit never falls back to the current context.
+        """
+        from sre_kit.adapters.cluster import ArgoReader, DemoFacts, KubectlReader, LiveFacts
+
+        if self.demo:
+            return DemoFacts(fixtures_dir() / "demo_cluster.json")
+        argo = self.config.argocd
+        reader = ArgoReader(argo.url, token=argo.token(), timeout=argo.timeout_seconds) if argo.url else None
+        return LiveFacts(KubectlReader(self.config.execution.kube_context, timeout=10), reader)
+
+    def github(self):  # noqa: ANN201 - GitHubClient | None
+        """GitHub for draft revert PRs: an in-process fake in demo mode; None without a token."""
+        import json as _json
+
+        from sre_kit.adapters.github import GitHubClient, fixture_transport
+
+        if self.demo:
+            data = _json.loads((fixtures_dir() / "demo_github.json").read_text())
+            return GitHubClient("https://api.github.invalid", token=None, transport=fixture_transport(data))
+        gh = self.config.github
+        token = gh.token()
+        if not gh.url or not token:
+            return None
+        return GitHubClient(gh.url, token=token, timeout=gh.timeout_seconds)
 
     def llm(self) -> LLMClient | None:
         """The LLM client, or None (demo mode, --no-llm, or llm.enabled: false)."""

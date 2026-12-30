@@ -1,0 +1,66 @@
+{
+  "_note": "Demo cluster state for the Mitigation tool. Not a real cluster.",
+  "deployments": [
+    {
+      "metadata": {"name": "checkout", "namespace": "shop", "generation": 12, "resourceVersion": "88213",
+                   "annotations": {"deployment.kubernetes.io/revision": "12",
+                                   "argocd.argoproj.io/tracking-id": "checkout:apps/Deployment:shop/checkout"}},
+      "spec": {"replicas": 4, "selector": {"matchLabels": {"app": "checkout"}},
+               "template": {"spec": {"containers": [{"name": "checkout", "image": "registry.example.internal/checkout:v2.3.2"}]}}},
+      "status": {"observedGeneration": 12, "replicas": 4, "readyReplicas": 4, "updatedReplicas": 4, "availableReplicas": 4}
+    },
+    {
+      "metadata": {"name": "payments", "namespace": "shop", "generation": 7, "resourceVersion": "70110",
+                   "annotations": {"deployment.kubernetes.io/revision": "7",
+                                   "argocd.argoproj.io/tracking-id": "payments:apps/Deployment:shop/payments"}},
+      "spec": {"replicas": 3, "selector": {"matchLabels": {"app": "payments"}},
+               "template": {"spec": {"containers": [{"name": "payments", "image": "registry.example.internal/payments:v5.0.4"}]}}},
+      "status": {"observedGeneration": 7, "replicas": 3, "readyReplicas": 3, "updatedReplicas": 3, "availableReplicas": 3}
+    },
+    {
+      "metadata": {"name": "search", "namespace": "shop", "generation": 3, "resourceVersion": "61002",
+                   "annotations": {"deployment.kubernetes.io/revision": "3"}},
+      "spec": {"replicas": 2, "selector": {"matchLabels": {"app": "search"}},
+               "template": {"spec": {"containers": [{"name": "search", "image": "registry.example.internal/search:v1.9.0"}]}}},
+      "status": {"observedGeneration": 3, "replicas": 2, "readyReplicas": 2, "updatedReplicas": 2, "availableReplicas": 2}
+    }
+  ],
+  "replicasets": [
+    {"metadata": {"name": "checkout-6d9f7c5b8d", "namespace": "shop",
+                  "annotations": {"deployment.kubernetes.io/revision": "11"},
+                  "ownerReferences": [{"kind": "Deployment", "name": "checkout"}]},
+     "spec": {"template": {"spec": {"containers": [{"name": "checkout", "image": "registry.example.internal/checkout:v2.3.1"}]}}}},
+    {"metadata": {"name": "checkout-7b8c9d4f2a", "namespace": "shop",
+                  "annotations": {"deployment.kubernetes.io/revision": "12"},
+                  "ownerReferences": [{"kind": "Deployment", "name": "checkout"}]},
+     "spec": {"template": {"spec": {"containers": [{"name": "checkout", "image": "registry.example.internal/checkout:v2.3.2"}]}}}}
+  ],
+  "rollouts": [
+    {"metadata": {"name": "search", "namespace": "shop", "resourceVersion": "61010"},
+     "status": {"phase": "Healthy", "stableImage": "registry.example.internal/search:v1.9.0"}}
+  ],
+  "applications": [
+    {"metadata": {"name": "checkout"},
+     "spec": {"source": {"repoURL": "https://github.com/example-shop/checkout-deploy"},
+              "syncPolicy": {"automated": {"prune": true, "selfHeal": true}}},
+     "status": {"sync": {"status": "Synced", "revision": "4f2a91c"}, "health": {"status": "Degraded"},
+                "operationState": {"phase": "Succeeded"},
+                "history": [{"id": 55, "revision": "0c1d2e3", "deployedAt": "2026-11-10T09:12:00Z"},
+                            {"id": 56, "revision": "a1b2c3d", "deployedAt": "2026-11-14T16:40:00Z"},
+                            {"id": 57, "revision": "4f2a91c", "deployedAt": "2026-11-17T13:40:00Z"}]}},
+    {"metadata": {"name": "checkout-secrets"},
+     "spec": {"source": {"repoURL": "https://github.com/example-shop/checkout-deploy"}},
+     "status": {"sync": {"status": "Synced", "revision": "b77e0d2"}, "health": {"status": "Healthy"},
+                "operationState": {"phase": "Succeeded"},
+                "history": [{"id": 39, "revision": "51aa0e9", "deployedAt": "2026-10-02T08:00:00Z"},
+                            {"id": 40, "revision": "e3f4a5b", "deployedAt": "2026-11-03T08:00:00Z"},
+                            {"id": 41, "revision": "b77e0d2", "deployedAt": "2026-11-17T13:56:00Z"}]}},
+    {"metadata": {"name": "payments"},
+     "spec": {"syncPolicy": {"automated": {"selfHeal": false}}},
+     "status": {"sync": {"status": "Synced", "revision": "77aa001"}, "health": {"status": "Healthy"},
+                "history": [{"id": 12, "revision": "77aa001"}]}},
+    {"metadata": {"name": "search"},
+     "status": {"sync": {"status": "Synced", "revision": "5e5e5e5"}, "health": {"status": "Healthy"},
+                "history": [{"id": 8, "revision": "5e5e5e5"}]}}
+  ]
+}

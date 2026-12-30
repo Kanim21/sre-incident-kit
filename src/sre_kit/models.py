@@ -174,7 +174,8 @@ class MitigationAction(BaseModel):
     timestamp: AwareDatetime = Field(default_factory=utcnow)
     change_id: str | None
     command: str | None
-    mode: Literal["preview", "dry-run", "executed", "declined", "failed", "unavailable", "refused", "recovery"]
+    mode: Literal["preview", "dry-run", "executed", "declined", "failed", "unavailable", "refused", "recovery",
+                  "simulated", "manual", "approved"]
     exit_code: int | None = None
     output: str | None = None
     operator: str | None = None

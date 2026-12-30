@@ -1,7 +1,8 @@
 """Shared SQLite store: the one place the six tools exchange incidents.
 
 Tables: incidents, alerts (keyed by Alertmanager fingerprint), evidence (immutable
-triage bundles), timeline, mitigations, approvals, postmortems (versioned), action
+triage bundles), timeline, mitigations, mitigation previews / approvals / runs /
+recovery watches / draft PRs, postmortems (versioned), action
 items, scans, suppressions, GameDay runs, signal readings, coverage proofs and an
 append-only audit log.
 
@@ -226,6 +227,52 @@ BEGIN SELECT RAISE(ABORT, 'triage inputs are append-only'); END;
 CREATE TRIGGER IF NOT EXISTS triage_inputs_no_delete BEFORE DELETE ON triage_inputs
 BEGIN SELECT RAISE(ABORT, 'triage inputs are append-only'); END;
 CREATE TABLE IF NOT EXISTS imports (path TEXT PRIMARY KEY, imported_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mitigation_previews (
+    id          TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL,
+    option_id   TEXT NOT NULL,
+    command     TEXT NOT NULL,
+    target_hash TEXT NOT NULL,
+    data        TEXT NOT NULL,                  -- the Preview, plus the dry run once done
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mitigation_runs (
+    id          TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL,
+    approval_id TEXT,
+    option_id   TEXT NOT NULL,
+    command     TEXT,
+    state       TEXT NOT NULL,                  -- running | done | failed | simulated | manual
+    started_at  TEXT NOT NULL,
+    finished_at TEXT,
+    exit_code   INTEGER,
+    output      TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS recovery_watches (
+    id          TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL,
+    run_id      TEXT NOT NULL,
+    option_id   TEXT NOT NULL,
+    started_at  TEXT NOT NULL,
+    until_at    TEXT NOT NULL,
+    state       TEXT NOT NULL,                  -- watching | Recovered | Not recovered | Unknown
+    detail      TEXT NOT NULL DEFAULT '',
+    checked_at  TEXT
+);
+CREATE TABLE IF NOT EXISTS pr_drafts (
+    id          TEXT PRIMARY KEY,
+    incident_id TEXT NOT NULL,
+    change_id   TEXT NOT NULL,
+    repo        TEXT NOT NULL,
+    base        TEXT NOT NULL,
+    branch      TEXT NOT NULL,
+    diff_hash   TEXT NOT NULL,
+    data        TEXT NOT NULL,                  -- the prepared files and diff
+    state       TEXT NOT NULL,                  -- prepared | opened | failed
+    url         TEXT,
+    created_at  TEXT NOT NULL,
+    error       TEXT
+);
 """
 
 
@@ -336,6 +383,9 @@ class IncidentStore:
             self.conn.execute("PRAGMA busy_timeout=10000")
             self.conn.execute("PRAGMA foreign_keys=ON")
             self.conn.executescript(_SCHEMA)
+            cols = {r[1] for r in self.conn.execute("PRAGMA table_info(approvals)")}
+            if "preview_id" not in cols:  # the table predates Phase 6, when nothing wrote to it
+                self.conn.execute("ALTER TABLE approvals ADD COLUMN preview_id TEXT")
             self.conn.execute("INSERT OR IGNORE INTO meta VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
 
     # -- plumbing -------------------------------------------------------------------------
@@ -754,6 +804,148 @@ class IncidentStore:
                 findings.append(Finding(text=row["text"], stance=row["stance"] or "context", change_id=row["change_id"],
                                         by=row["author"], at=row["created_at"]))
         return list(ruled.values()), findings
+
+    # -- mitigation: previews, approvals, locks, runs, recovery, draft PRs ---------------------
+
+    def add_preview(self, preview_id: str, incident_id: str, *, option_id: str, command: str, target_hash: str,
+                    data: dict[str, Any]) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO mitigation_previews VALUES (?, ?, ?, ?, ?, ?, ?)",
+                      (preview_id, incident_id, option_id, command, target_hash, json.dumps(data, default=str),
+                       iso(utcnow())))
+
+    def preview(self, preview_id: str) -> dict[str, Any] | None:
+        rows = self.query("SELECT * FROM mitigation_previews WHERE id = ?", (preview_id,))
+        return dict(rows[0]) | {"data": json.loads(rows[0]["data"])} if rows else None
+
+    def set_preview_data(self, preview_id: str, data: dict[str, Any]) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE mitigation_previews SET data = ? WHERE id = ?", (json.dumps(data, default=str), preview_id))
+
+    def add_approval(self, approval_id: str, incident_id: str, *, preview_id: str, option_id: str, command: str,
+                     target_hash: str, approver: str, reason: str, ttl_seconds: int) -> dict[str, Any]:
+        now = utcnow()
+        with self.tx() as c:
+            c.execute("INSERT INTO approvals (id, incident_id, option_key, command, target_hash, approver, reason, "
+                      "created_at, expires_at, preview_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                      (approval_id, incident_id, option_id, command, target_hash, approver, reason, iso(now),
+                       iso(now + timedelta(seconds=ttl_seconds)), preview_id))
+        return self.approval(approval_id)  # type: ignore[return-value]
+
+    def approval(self, approval_id: str) -> dict[str, Any] | None:
+        rows = self.query("SELECT * FROM approvals WHERE id = ?", (approval_id,))
+        if not rows:
+            return None
+        r = dict(rows[0])
+        for k in ("created_at", "expires_at", "used_at"):
+            r[k] = parse_ts(r[k])
+        return r
+
+    def approvals(self, incident_id: str) -> list[dict[str, Any]]:
+        return [self.approval(r["id"]) for r in self.query(  # type: ignore[misc]
+            "SELECT id FROM approvals WHERE incident_id = ? ORDER BY created_at DESC", (incident_id,))]
+
+    def use_approval(self, approval_id: str, *, now: datetime | None = None) -> bool:
+        """Spend an approval: True exactly once, and only while it is unexpired and not void."""
+        now = now or utcnow()
+        with self.tx() as c:
+            cur = c.execute("UPDATE approvals SET used_at = ? WHERE id = ? AND used_at IS NULL AND void_reason IS NULL "
+                            "AND expires_at > ?", (iso(now), approval_id, iso(now)))
+            return cur.rowcount == 1
+
+    def void_approval(self, approval_id: str, reason: str) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE approvals SET void_reason = ? WHERE id = ? AND void_reason IS NULL", (reason, approval_id))
+
+    def take_lock(self, key: str, approval_id: str, *, stale_after: timedelta) -> bool:
+        """One running execution per target (across tabs and processes). A lock older than ``stale_after`` is
+        taken over: its process can't still be running the command."""
+        now = utcnow()
+        with self.tx() as c:
+            c.execute("DELETE FROM executions WHERE lock_key = ? AND started_at < ?", (key, iso(now - stale_after)))
+            cur = c.execute("INSERT OR IGNORE INTO executions VALUES (?, ?, ?)", (key, approval_id, iso(now)))
+            return cur.rowcount == 1
+
+    def release_lock(self, key: str, approval_id: str) -> None:
+        with self.tx() as c:
+            c.execute("DELETE FROM executions WHERE lock_key = ? AND approval_id = ?", (key, approval_id))
+
+    def lock_holder(self, key: str) -> dict[str, Any] | None:
+        rows = self.query("SELECT * FROM executions WHERE lock_key = ?", (key,))
+        return dict(rows[0]) if rows else None
+
+    def add_run(self, run_id: str, incident_id: str, *, option_id: str, command: str | None, state: str,
+                approval_id: str | None = None) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO mitigation_runs (id, incident_id, approval_id, option_id, command, state, started_at)"
+                      " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                      (run_id, incident_id, approval_id, option_id, command, state, iso(utcnow())))
+
+    def update_run(self, run_id: str, *, output: str | None = None, state: str | None = None,
+                   exit_code: int | None = None, finished: bool = False) -> None:
+        sets, params = [], []
+        if output is not None:
+            sets.append("output = ?")
+            params.append(output[-20000:])
+        if state is not None:
+            sets.append("state = ?")
+            params.append(state)
+        if exit_code is not None:
+            sets.append("exit_code = ?")
+            params.append(exit_code)
+        if finished:
+            sets.append("finished_at = ?")
+            params.append(iso(utcnow()))
+        if sets:
+            with self.tx() as c:
+                c.execute(f"UPDATE mitigation_runs SET {', '.join(sets)} WHERE id = ?", (*params, run_id))
+
+    def runs(self, incident_id: str) -> list[dict[str, Any]]:
+        return [dict(r) | {"started_at": parse_ts(r["started_at"]), "finished_at": parse_ts(r["finished_at"])}
+                for r in self.query("SELECT * FROM mitigation_runs WHERE incident_id = ? ORDER BY started_at DESC, "
+                                    "rowid DESC", (incident_id,))]
+
+    def add_watch(self, watch_id: str, incident_id: str, *, run_id: str, option_id: str, until: datetime) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO recovery_watches (id, incident_id, run_id, option_id, started_at, until_at, state) "
+                      "VALUES (?, ?, ?, ?, ?, ?, 'watching')",
+                      (watch_id, incident_id, run_id, option_id, iso(utcnow()), iso(until)))
+
+    def update_watch(self, watch_id: str, *, state: str, detail: str) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE recovery_watches SET state = ?, detail = ?, checked_at = ? WHERE id = ?",
+                      (state, detail[:4000], iso(utcnow()), watch_id))
+
+    def watches(self, incident_id: str) -> list[dict[str, Any]]:
+        return [dict(r) | {k: parse_ts(r[k]) for k in ("started_at", "until_at", "checked_at")}
+                for r in self.query("SELECT * FROM recovery_watches WHERE incident_id = ? ORDER BY started_at DESC, "
+                                    "rowid DESC", (incident_id,))]
+
+    def add_pr_draft(self, draft_id: str, incident_id: str, *, change_id: str, repo: str, base: str, branch: str,
+                     diff_hash: str, data: dict[str, Any]) -> None:
+        with self.tx() as c:
+            c.execute("INSERT INTO pr_drafts (id, incident_id, change_id, repo, base, branch, diff_hash, data, state, "
+                      "created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'prepared', ?)",
+                      (draft_id, incident_id, change_id, repo, base, branch, diff_hash, json.dumps(data), iso(utcnow())))
+
+    def pr_draft(self, draft_id: str) -> dict[str, Any] | None:
+        rows = self.query("SELECT * FROM pr_drafts WHERE id = ?", (draft_id,))
+        return dict(rows[0]) | {"data": json.loads(rows[0]["data"])} if rows else None
+
+    def pr_drafts(self, incident_id: str) -> list[dict[str, Any]]:
+        return [dict(r) | {"data": json.loads(r["data"])} for r in self.query(
+            "SELECT * FROM pr_drafts WHERE incident_id = ? ORDER BY created_at DESC, rowid DESC", (incident_id,))]
+
+    def claim_pr_draft(self, draft_id: str) -> bool:
+        """Mark a prepared draft as being opened: True once only (two tabs can't open it twice)."""
+        with self.tx() as c:
+            return c.execute("UPDATE pr_drafts SET state = 'opening' WHERE id = ? AND state = 'prepared'",
+                             (draft_id,)).rowcount == 1
+
+    def finish_pr_draft(self, draft_id: str, *, url: str | None, error: str | None) -> None:
+        with self.tx() as c:
+            c.execute("UPDATE pr_drafts SET state = ?, url = ?, error = ? WHERE id = ?",
+                      ("opened" if url else "failed", url, error, draft_id))
 
     # -- coverage proofs ------------------------------------------------------------------
 

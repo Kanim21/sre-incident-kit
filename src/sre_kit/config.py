@@ -150,6 +150,10 @@ class ServiceConfig(_Model):
     depends_on: list[str] = Field(default_factory=list)
     #: services that call this one (upstream); their failures are shown as impact
     called_by: list[str] = Field(default_factory=list)
+    #: GitHub repository ("owner/name") holding this service's deploy config, for a Git revert
+    git_repo: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
+    #: how to fail over, as text to copy (failover is never run by the kit)
+    failover: str | None = Field(default=None, max_length=2000)
 
     @field_validator("namespace")
     @classmethod
@@ -269,6 +273,9 @@ class Config(_Model):
     grafana: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_GRAFANA_TOKEN"))
     loki: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_LOKI_TOKEN"))
     tempo: TempoEndpoint = Field(default_factory=lambda: TempoEndpoint(token_env="SRE_KIT_TEMPO_TOKEN"))
+    #: GitHub API, used only to open a draft pull request for a Git revert you confirm
+    github: Endpoint = Field(default_factory=lambda: Endpoint(url="https://api.github.com",
+                                                              token_env="SRE_KIT_GITHUB_TOKEN"))
     signals: SignalSettings = Field(default_factory=SignalSettings)
     llm: LLMSettings = Field(default_factory=LLMSettings)
     alert_mapping: AlertMappingConfig = Field(default_factory=AlertMappingConfig)
