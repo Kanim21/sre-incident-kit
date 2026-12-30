@@ -273,6 +273,47 @@ CREATE TABLE IF NOT EXISTS pr_drafts (
     created_at  TEXT NOT NULL,
     error       TEXT
 );
+CREATE TABLE IF NOT EXISTS learning_docs (       -- postmortems written by hand, with no incident
+    doc_key     TEXT PRIMARY KEY,               -- manual-<n>
+    title       TEXT NOT NULL,
+    service     TEXT,
+    created_by  TEXT,
+    created_at  TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS learning_inputs (     -- what a person wrote for a postmortem; latest per field wins
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_key     TEXT NOT NULL,
+    field       TEXT NOT NULL,
+    value       TEXT NOT NULL,                  -- JSON
+    author      TEXT,
+    at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_learning_inputs ON learning_inputs (doc_key, field, id);
+CREATE TRIGGER IF NOT EXISTS learning_inputs_no_update BEFORE UPDATE ON learning_inputs
+BEGIN SELECT RAISE(ABORT, 'learning inputs are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS learning_inputs_no_delete BEFORE DELETE ON learning_inputs
+BEGIN SELECT RAISE(ABORT, 'learning inputs are append-only'); END;
+CREATE TABLE IF NOT EXISTS timeline_edits (      -- corrections and hides of merged timeline entries
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_key     TEXT NOT NULL,
+    entry_key   TEXT NOT NULL,
+    hidden      INTEGER,
+    corrected   TEXT,
+    author      TEXT,
+    at          TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_timeline_edits ON timeline_edits (doc_key, entry_key, id);
+CREATE TRIGGER IF NOT EXISTS timeline_edits_no_update BEFORE UPDATE ON timeline_edits
+BEGIN SELECT RAISE(ABORT, 'timeline edits are append-only'); END;
+CREATE TABLE IF NOT EXISTS adr_drafts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    doc_key     TEXT NOT NULL,
+    number      INTEGER NOT NULL UNIQUE,
+    title       TEXT NOT NULL,
+    markdown    TEXT NOT NULL,
+    author      TEXT,
+    created_at  TEXT NOT NULL
+);
 """
 
 
@@ -334,6 +375,10 @@ class AlertRecord(BaseModel):
     cleared_at: datetime | None = None
     labels: dict[str, str] = Field(default_factory=dict)
     annotations: dict[str, str] = Field(default_factory=dict)
+
+
+class VersionConflict(ValueError):
+    """A newer postmortem version was saved since the one being edited."""
 
 
 class TimelineEntry(BaseModel):
@@ -698,13 +743,18 @@ class IncidentStore:
     # -- postmortems ----------------------------------------------------------------------
 
     def save_postmortem(self, doc_key: str, markdown: str, *, title: str, incident_id: str | None = None,
-                        kind: str = "generated", author: str | None = None) -> int:
-        """Save a new postmortem version (versions are immutable); returns the version number."""
+                        kind: str = "generated", author: str | None = None, expect_version: int | None = None) -> int:
+        """Save a new postmortem version (versions are immutable); returns the version number.
+
+        With ``expect_version``, the save is refused (VersionConflict) unless that is still the latest
+        version, so an edit made in another tab is never silently buried."""
         if kind not in ("generated", "edited"):
             raise ValueError("kind must be generated or edited")
         with self.tx() as c:
             row = c.execute("SELECT coalesce(max(version), 0) AS v FROM postmortems WHERE doc_key = ?",
                             (doc_key,)).fetchone()
+            if expect_version is not None and int(row["v"]) != expect_version:
+                raise VersionConflict(f"version {row['v']} was saved since you opened version {expect_version}")
             version = int(row["v"]) + 1
             c.execute("INSERT INTO postmortems (doc_key, incident_id, version, kind, title, markdown, author, created_at) "
                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -946,6 +996,104 @@ class IncidentStore:
         with self.tx() as c:
             c.execute("UPDATE pr_drafts SET state = ?, url = ?, error = ? WHERE id = ?",
                       ("opened" if url else "failed", url, error, draft_id))
+
+    # -- learning -------------------------------------------------------------------------
+
+    def add_manual_doc(self, title: str, *, service: str | None, author: str | None) -> str:
+        """A postmortem written by hand, with no incident; returns its key (manual-<n>)."""
+        with self.tx() as c:
+            n = 1 + int(c.execute("SELECT count(*) AS n FROM learning_docs").fetchone()["n"])
+            while c.execute("SELECT 1 FROM learning_docs WHERE doc_key = ?", (f"manual-{n}",)).fetchone():
+                n += 1
+            key = f"manual-{n}"
+            c.execute("INSERT INTO learning_docs (doc_key, title, service, created_by, created_at) VALUES (?, ?, ?, ?, ?)",
+                      (key, title, service, author, iso(utcnow())))
+        return key
+
+    def manual_doc(self, doc_key: str) -> dict[str, Any] | None:
+        rows = self.query("SELECT * FROM learning_docs WHERE doc_key = ?", (doc_key,))
+        return dict(rows[0]) | {"created_at": parse_ts(rows[0]["created_at"])} if rows else None
+
+    def manual_docs(self) -> list[dict[str, Any]]:
+        return [dict(r) | {"created_at": parse_ts(r["created_at"])}
+                for r in self.query("SELECT * FROM learning_docs ORDER BY created_at DESC, rowid DESC")]
+
+    def add_input(self, doc_key: str, field: str, value: Any, *, author: str | None) -> None:
+        """Record what a person wrote for one field (append-only: every earlier value is kept)."""
+        with self.tx() as c:
+            c.execute("INSERT INTO learning_inputs (doc_key, field, value, author, at) VALUES (?, ?, ?, ?, ?)",
+                      (doc_key, field, json.dumps(value), author, iso(utcnow())))
+
+    def inputs(self, doc_key: str) -> dict[str, dict[str, Any]]:
+        """The latest value of each field: {field: {value, author, at}}."""
+        out: dict[str, dict[str, Any]] = {}
+        for r in self.query("SELECT * FROM learning_inputs WHERE doc_key = ? ORDER BY id", (doc_key,)):
+            out[r["field"]] = {"value": json.loads(r["value"]), "author": r["author"], "at": parse_ts(r["at"])}
+        return out
+
+    def add_timeline_edit(self, doc_key: str, entry_key: str, *, hidden: bool | None = None,
+                          corrected: str | None = None, author: str | None) -> None:
+        """Hide, show or correct one merged timeline entry (append-only; the original is never changed)."""
+        with self.tx() as c:
+            c.execute("INSERT INTO timeline_edits (doc_key, entry_key, hidden, corrected, author, at) "
+                      "VALUES (?, ?, ?, ?, ?, ?)",
+                      (doc_key, entry_key, None if hidden is None else int(hidden), corrected, author, iso(utcnow())))
+
+    def timeline_edits(self, doc_key: str) -> dict[str, dict[str, Any]]:
+        """Per entry: the latest hidden flag and the latest correction ('' means it was removed; None, never set)."""
+        out: dict[str, dict[str, Any]] = {}
+        for r in self.query("SELECT * FROM timeline_edits WHERE doc_key = ? ORDER BY id", (doc_key,)):
+            e = out.setdefault(r["entry_key"], {"hidden": None, "corrected": None, "author": None, "at": None})
+            if r["hidden"] is not None:
+                e["hidden"] = bool(r["hidden"])
+            if r["corrected"] is not None:
+                e["corrected"] = r["corrected"]
+            e["author"], e["at"] = r["author"], parse_ts(r["at"])
+        return out
+
+    def add_action_item(self, doc_key: str, title: str, *, owner: str | None, due: str | None,
+                        suggestion: str | None = None, evidence: dict[str, Any] | None = None) -> int:
+        now = iso(utcnow())
+        with self.tx() as c:
+            cur = c.execute("INSERT INTO action_items (doc_key, title, owner, due, status, check_rule, evidence, "
+                            "created_at, updated_at) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, ?)",
+                            (doc_key, title, owner or None, due or None, suggestion, json.dumps(evidence or {}), now, now))
+            return int(cur.lastrowid)
+
+    def update_action_item(self, item_id: int, **fields: Any) -> None:
+        """Change owner, due, status or title (the audit log keeps the history)."""
+        allowed = {"owner", "due", "status", "title"}
+        sets = {k: v for k, v in fields.items() if k in allowed and v is not None}
+        if "status" in sets and sets["status"] not in ("open", "in progress", "done"):
+            raise ValueError("status must be open, in progress or done")
+        if not sets:
+            return
+        with self.tx() as c:
+            c.execute(f"UPDATE action_items SET {', '.join(f'{k} = ?' for k in sets)}, updated_at = ? WHERE id = ?",
+                      (*[v or None for v in sets.values()], iso(utcnow()), item_id))
+
+    def action_items(self, doc_key: str | None = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM action_items", ()
+        if doc_key is not None:
+            sql, params = sql + " WHERE doc_key = ?", (doc_key,)
+        return [dict(r) | {"evidence": json.loads(r["evidence"] or "{}")} for r in self.query(sql + " ORDER BY id", params)]
+
+    def add_adr_draft(self, doc_key: str, title: str, markdown_for: Any, *, floor: int, author: str | None) -> int:
+        """Reserve the next ADR number (above ``floor`` and every earlier draft) and save the draft.
+
+        ``markdown_for(number)`` renders the text, so the number in the text is the one stored."""
+        with self.tx() as c:
+            top = int(c.execute("SELECT coalesce(max(number), 0) AS n FROM adr_drafts").fetchone()["n"])
+            number = max(top, floor) + 1
+            c.execute("INSERT INTO adr_drafts (doc_key, number, title, markdown, author, created_at) "
+                      "VALUES (?, ?, ?, ?, ?, ?)", (doc_key, number, title, markdown_for(number), author, iso(utcnow())))
+        return number
+
+    def adr_drafts(self, doc_key: str | None = None) -> list[dict[str, Any]]:
+        sql, params = "SELECT * FROM adr_drafts", ()
+        if doc_key is not None:
+            sql, params = sql + " WHERE doc_key = ?", (doc_key,)
+        return [dict(r) for r in self.query(sql + " ORDER BY number", params)]
 
     # -- coverage proofs ------------------------------------------------------------------
 

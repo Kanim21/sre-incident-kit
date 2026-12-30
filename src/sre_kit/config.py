@@ -179,6 +179,15 @@ class ServiceConfig(_Model):
         return v
 
 
+class LearningSettings(_Model):
+    """Learning: where your ADRs live (read only, for numbering) and when trends mean something."""
+
+    #: folder of your existing ``NNNN-title.md`` ADRs; read to number new drafts, never written
+    adr_dir: str | None = None
+    #: fewer incidents than this and the Trends tile says it can't draw a conclusion
+    min_trend_incidents: int = Field(default=5, ge=2, le=100)
+
+
 class TriageSettings(_Model):
     """Triage: where to look for the onset, which labels split the scope, and what a surge is."""
 
@@ -285,6 +294,7 @@ class Config(_Model):
     poll: PollConfig = Field(default_factory=PollConfig)
     server: ServerConfig = Field(default_factory=ServerConfig)
     triage: TriageSettings = Field(default_factory=TriageSettings)
+    learning: LearningSettings = Field(default_factory=LearningSettings)
     #: set at load time, never read from the file
     source_path: str | None = Field(default=None, exclude=True)
 

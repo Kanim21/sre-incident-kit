@@ -54,7 +54,7 @@ or `SRE_KIT_HOME`).
 | 1 Detect | `sre-kit detect`, `sre-kit serve` | Parses Alertmanager webhooks. Burn rate comes from the `burn_rate` label, an `NNx` token, or the window. `>= 14.4x` pages, `>= 6x` tickets. Triages page/ticket alerts automatically. |
 | 2 Triage | `sre-kit triage` | Four checks: **(a)** 401/403 and 502/503 spikes vs a 15m baseline; **(b)** change markers from SQLite; **(c)** CPU/mem >= 95% of limit with RPS within +/-10%; **(d)** canary error > 3x stable. Score = `0.35*proximity + 0.50*class_match + 0.15*service_match`. |
 | 3 Mitigate | `sre-kit mitigate [--execute]` | Maps the culprit to `argocd app rollback <app> <prev_id>`, `kubectl rollout undo deployment/<d> -n <ns> [--to-revision=N]`, or the rollback recorded with the change. |
-| 4 Learn | `sre-kit postmortem` | Blameless Markdown with Timeline, Impact & Burn Rate, Root Cause Evidence, What Worked / What Didn't, and Action Items / ADR. `--llm-summary` adds a clearly labeled narrative. |
+| 4 Learn | `sre-kit postmortem` | Blameless Markdown with Timeline, Impact & Burn Rate, Contributing Factors, What Worked / What Didn't, and Action Items / ADR. `--llm-summary` adds a clearly labeled narrative. |
 | 5 Prevent | `sre-kit check PATH` | K8s: missing requests/limits, `:latest` or untagged images, missing readiness probes, any `*timeout*: 0`. Also Terraform `timeout = 0`, and alert rules missing `runbook_url` or with broken `adr` links. |
 | 6 Verify | `sre-kit gameday` | Replays a 401 spike after secret rotation, a 502 spike after an ingress timeout change, a memory flatline without a traffic spike, and a canary regression through Stages 1-3. |
 
@@ -130,7 +130,7 @@ The console has a menu with the six steps, numbered and in order, and Response b
 | 1 Detection | http://localhost:8000/detection | http://localhost:8001 |
 | 2 Triage | http://localhost:8000/triage | http://localhost:8002 |
 | 3 Mitigation | http://localhost:8000/mitigation | http://localhost:8003 |
-| 4 Learning | /learning (not built yet) | 8004 |
+| 4 Learning | http://localhost:8000/learning | http://localhost:8004 |
 | 5 Prevention | /prevention (not built yet) | 8005 |
 | 6 Verification | /verification (not built yet) | 8006 |
 | Response | /response (not built yet) | 8007 |
@@ -246,6 +246,25 @@ argocd: {url: https://argocd.example, token_env: SRE_KIT_ARGOCD_TOKEN}
 services:
   checkout: {git_repo: example-shop/checkout-deploy, failover: "1. ... 2. ..."}
 ```
+
+### 4 Learning
+
+Eight tiles for the postmortem of the selected incident:
+
+| Tile | What it shows |
+|---|---|
+| Timeline | Alerts, changes, notes, mitigation runs and recovery, merged in time order. Add an entry, correct one or hide one. The original stays in the record |
+| Impact | Measured duration, failed requests and error budget used, and your own description of customer impact. Values you enter are labeled as yours |
+| Contributing factors | Two or more factors, each linked to its evidence in Triage or Mitigation. The kit writes "likely contributing change", never "root cause". Only you can write that |
+| What went well and what didn't | Suggested from evidence. You edit and save the lists |
+| Action items | Owner, due date, status and overdue warnings. Suggestions name this incident's change, signal or run. GitHub issue drafts are copy-only: the kit never files them |
+| Decisions | ADR drafts numbered after the highest number in your ADR folder (`learning.adr_dir`). The kit only reads that folder |
+| Document | Edit, save, version history, review state (draft, in review, approved) and Markdown export. Regenerating makes a new version. Your edited versions are never changed |
+| Trends | Median and worst time to detect, acknowledge, mitigate and recover, repeat causes and open actions. Below `learning.min_trend_incidents` (default 5) it says there are too few incidents to draw a conclusion |
+
+Anything the evidence doesn't support says **Needs your input**. Search covers the latest
+version of every postmortem. "Write one by hand" starts a postmortem for an incident the
+other tools never saw. It has no evidence, so you enter the times and impact yourself.
 
 ## Detection pack and the kind lab
 

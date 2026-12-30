@@ -191,7 +191,7 @@ def _impact(bundle: EvidenceBundle, slo_target: float = 0.999) -> list[str]:
     return lines
 
 
-def _root_cause(bundle: EvidenceBundle) -> list[str]:
+def _contributing(bundle: EvidenceBundle) -> list[str]:
     lines = [f"**Verdict:** {bundle.verdict_text}", ""]
     lines += [f"- {_cell(r)}" for r in bundle.verdict_reasons]
     lines += ["", "**Signals** (deterministic checks)", "", "| Check | State | Baseline | Observed | Detail |", "|---|---|---|---|---|"]
@@ -314,7 +314,7 @@ def render_postmortem(
     if llm_summary:
         md += ["> **LLM-drafted narrative (verify against the evidence below):**", ">", f"> {llm_summary}", ""]
     md += ["## Timeline", "", *_timeline(bundle), "", "## Impact & Burn Rate", "", *_impact(bundle, slo_target), "",
-           "## Root Cause Evidence", "", *_root_cause(bundle), "", "## What Worked / What Didn't", "", "**What worked**", ""]
+           "## Contributing Factors", "", *_contributing(bundle), "", "## What Worked / What Didn't", "", "**What worked**", ""]
     md += [f"- {x}" for x in worked]
     md += ["", "**What didn't**", ""]
     md += [f"- {x}" for x in didnt]

@@ -44,7 +44,7 @@ def test_postmortem_from_saved_bundle(tmp_path: Path, exec_config: Config, monke
     path = write_postmortem(bundle, tmp_path / "pm", adr_dir="docs/adr")
     assert path.name == "postmortem-inc-20261117-1405-checkout.md"
     md = path.read_text()
-    for heading in ("## Timeline", "## Impact & Burn Rate", "## Root Cause Evidence",
+    for heading in ("## Timeline", "## Impact & Burn Rate", "## Contributing Factors",
                     "## What Worked / What Didn't", "## Action Items / ADR"):
         assert heading in md
     assert "likely contributing change `chg-checkout-payment-secret`" in md

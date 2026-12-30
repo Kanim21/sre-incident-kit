@@ -319,3 +319,43 @@ Each entry: what was chosen and why (usually: the simpler option).
     `execution.kube_context`, every check is Unknown with that reason; the kit never falls
     back to the current context. Demo reads come from `fixtures/demo_cluster.json`.
 
+## Phase 7: Learning tool
+
+78. **A postmortem's key is the incident id, or `manual-<n>` for one written by hand.**
+    A manual one has no evidence, so every measured field says "Needs your input" until
+    you enter it.
+79. **Timeline edits are an append-only overlay.** A correction or hide is a new row in
+    `timeline_edits`, and the latest one for an entry wins. Stored timeline entries are
+    never changed. Derived entries (changes, onset, runs, watches) are rebuilt from evidence
+    each time and keyed by a stable id, so edits stay attached to them.
+80. **Measured values beat entered ones.** Duration comes from the measured onset and
+    recovery when those exist. Otherwise it comes from your start and end times, labeled
+    "entered by you". Customer impact is always your text.
+81. **Generated text never says "root cause".** Factors are worded "likely contributing
+    change". The CLI postmortem heading `## Root Cause Evidence` became `## Contributing
+    Factors`, and its test changed with it. A factor you write yourself may say root
+    cause.
+82. **At least two factors.** Factors come from evidence: the likely change, detection
+    lag over 5 minutes, Unknown signals, a failing dependency, a traffic surge, and a
+    failed or unrecovered mitigation. With fewer than two visible factors, the tile shows
+    "Needs your input" and asks you for one.
+83. **Action suggestions are keyed to this incident.** Each one names its change, signal,
+    run or watch, and can be added once. An issue draft is text to copy. The kit has no
+    code path that files an issue.
+84. **The ADR folder is read-only.** The next number is the highest of the folder and
+    the drafts in the database, plus one. Drafts are downloaded, never written to the
+    folder.
+85. **Saving checks the version you started from.** A save against an older version is
+    a 409 that keeps your text in the editor. Regenerating adds a "generated" version and
+    never touches the "edited" ones.
+86. **Trend definitions use measured times only.** Detect is the measured onset to the
+    alert. Acknowledge is the incident opening to its acknowledgement. Mitigate is the
+    opening to the first mitigation run that finished. Recover is the onset to the
+    measured recovery. Each metric shows its median, worst and count. Repeat
+    causes are a service and change kind, or a matched past-incident class, seen in two or
+    more incidents. Conclusions need `min_trend_incidents` incidents (default 5).
+87. **Search reads the latest version of each postmortem,** case-insensitive and at
+    least two characters long, and returns a snippet. Export is a `text/markdown`
+    attachment and is not cached.
+88. **Demo coverage says "not connected".** Demo data is not a real connection.
+

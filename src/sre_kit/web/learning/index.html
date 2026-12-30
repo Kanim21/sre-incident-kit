@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{CSRF}}">
+<meta name="sre-mode" content="{{MODE}}">
+<meta name="sre-root" content="{{ROOT}}">
+<meta name="sre-shell" content="{{SHELL}}">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="{{ROOT}}/static/shared/base.css">
+<link rel="stylesheet" href="{{ROOT}}/static/learning/learning.css">
+<link rel="icon" href="{{ROOT}}/static/shared/icon.svg" type="image/svg+xml">
+</head>
+<body data-tool="learning">
+{{DEMO_BANNER}}
+<a class="skip" href="#main">Skip to content</a>
+<div class="layout">
+<nav id="menu" class="side" aria-label="Tools">
+  <div class="side-head">
+    <a id="brand" class="brand" href="/">Incident Console</a>
+    <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="menu-list">Menu</button>
+  </div>
+  <ol id="menu-list" class="menu-list"><li class="hint">Loading the menu…</li></ol>
+</nav>
+<div class="wrap">
+<section id="progress" class="progress panel" hidden aria-label="Selected incident"></section>
+<header class="top">
+  <h1>{{HEADING}}</h1>
+  <p class="question">{{QUESTION}}</p>
+</header>
+<section id="status" class="status" role="status" aria-live="polite">Loading…</section>
+<main id="main">
+  <section aria-labelledby="board-h">
+    <h2 id="board-h" class="sr-only">Learning tiles</h2>
+    <div id="board" class="board"></div>
+  </section>
+  <section id="detail" class="panel" aria-labelledby="detail-h">
+    <div class="panel-head">
+      <h2 id="detail-h">Postmortems</h2>
+      <div class="form-row">
+        <label>Your name (recorded with each edit)
+          <input id="actor" maxlength="64" autocomplete="name" placeholder="on-call engineer">
+        </label>
+      </div>
+    </div>
+    <p class="muted">Open a tile to edit it. Every edit is kept; regenerating the document makes a new version and never touches yours. Nothing here files issues, sends messages or closes incidents.</p>
+    <div id="msg"></div>
+    <div class="lgrid">
+      <form id="search" class="lbox" role="search">
+        <h3>Search all postmortems</h3>
+        <label>Text to find <input id="q" name="q" maxlength="200" minlength="2" required autocomplete="off"></label>
+        <button type="submit">Search</button>
+        <div id="results"></div>
+      </form>
+      <form id="manual" class="lbox">
+        <h3>Write one by hand</h3>
+        <p class="muted">For an incident the other tools never saw. You enter the times and impact yourself.</p>
+        <label>Title <input name="title" maxlength="200" required autocomplete="off"></label>
+        <label>Service (optional) <input name="service" maxlength="63" autocomplete="off"></label>
+        <button type="submit">Start the postmortem</button>
+      </form>
+    </div>
+  </section>
+  <section id="coverage" class="panel coverage" aria-labelledby="coverage-h"></section>
+</main>
+</div>
+</div>
+<script src="{{ROOT}}/static/shared/base.js"></script>
+<script src="{{ROOT}}/static/learning/learning.js"></script>
+</body>
+</html>
