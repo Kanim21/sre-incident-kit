@@ -10,12 +10,13 @@ from types import ModuleType
 
 from fastapi import FastAPI
 
-from sre_kit.dashboards import detection, learning, mitigation, prevention, triage, verification
+from sre_kit.dashboards import detection, learning, mitigation, prevention, response, triage, verification
 from sre_kit.dashboards.tools import BY_KEY, CONSOLE, TOOLS, ToolSpec
 
 #: tool key -> module providing routes, coverage, overview, progress and optional start/stop
 APPS: dict[str, ModuleType] = {"detection": detection, "triage": triage, "mitigation": mitigation,
-                               "learning": learning, "prevention": prevention, "verification": verification}
+                               "learning": learning, "prevention": prevention, "verification": verification,
+                               "response": response}
 
 __all__ = ["APPS", "BY_KEY", "CONSOLE", "TOOLS", "ToolSpec", "build_app", "build_console"]
 

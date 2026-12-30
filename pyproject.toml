@@ -21,6 +21,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+slack = ["websockets>=12"]            # Response: Slack Socket Mode (/incident commands)
 
 [project.scripts]
 sre-kit = "sre_kit.cli:app"

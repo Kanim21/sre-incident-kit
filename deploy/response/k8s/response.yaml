@@ -1,0 +1,105 @@
+# The kit as an always-on Response server. Run it OUTSIDE the cluster it watches (a small separate
+# cluster, or a VM): if this cluster is down, a copy inside it cannot page anyone.
+# One replica holds the paging lease. The state is one SQLite file on a volume, so a second replica
+# would have its own database and its own lease; keep replicas at 1 and let Kubernetes restart it.
+# Escalation timers are stored in that file and resume after a restart.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: sre-kit
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: sre-kit
+  namespace: sre-kit
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sre-kit-state
+  namespace: sre-kit
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 1Gi }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sre-kit
+  namespace: sre-kit
+  labels: { app: sre-kit }
+  annotations:
+    ignore-check.sre-kit/single-replica: "one paging leader on one SQLite file; Kubernetes restarts it and timers resume"
+    ignore-check.sre-kit/unsafe-rollout: "Recreate so two copies never open the same database during a rollout"
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # never two copies on the same database
+  selector:
+    matchLabels: { app: sre-kit }
+  template:
+    metadata:
+      labels: { app: sre-kit }
+    spec:
+      serviceAccountName: sre-kit
+      automountServiceAccountToken: false
+      securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
+      containers:
+        - name: sre-kit
+          image: ghcr.io/your-org/sre-incident-kit:0.10.0   # build with deploy/response/Dockerfile; pin a tag or digest
+          args: ["sre-kit", "ui", "--host", "0.0.0.0", "--port", "8000"]
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - secretRef: { name: sre-kit-secrets }   # tokens only from here; see secret.example.yaml
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 10
+            timeoutSeconds: 2
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8000 }
+            periodSeconds: 20
+            timeoutSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: state, mountPath: /data }
+            - { name: config, mountPath: /config, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: state
+          persistentVolumeClaim: { claimName: sre-kit-state }
+        - name: config
+          configMap: { name: sre-kit-config }
+        - name: tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: sre-kit
+  namespace: sre-kit
+spec:
+  selector: { app: sre-kit }
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: sre-kit
+  namespace: sre-kit
+spec:
+  podSelector: { matchLabels: { app: sre-kit } }
+  policyTypes: [Ingress]
+  ingress:
+    - ports:
+        - port: 8000

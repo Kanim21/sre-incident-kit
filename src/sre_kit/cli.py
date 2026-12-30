@@ -1023,6 +1023,181 @@ def verify_alert_path(
     raise typer.Exit(0 if r.passed else 1)
 
 
+# --- Response (on-call, paging, chat, status page) ------------------------------------------------
+
+response_app = typer.Typer(help="Response: on-call, paging, Slack and Teams, and the status page.", no_args_is_help=True)
+app.add_typer(response_app, name="response")
+
+
+@response_app.command("run")
+def response_run(
+    state_dir_: StateOpt = None,
+    config_path: ConfigOpt = None,
+    demo: DemoOpt = False,
+    once: Annotated[bool, typer.Option("--once", help="Run one pass and exit.")] = False,
+) -> None:
+    """Run the paging loop (and Slack Socket Mode) without the dashboards: for an always-on server."""
+    import signal
+    import threading
+
+    from sre_kit.response.engine import TICK_SECONDS, ResponseService
+    from sre_kit.response.slack import SocketMode
+
+    rt = _runtime(demo, state_dir_, config_path, no_llm=True)
+    svc = ResponseService(rt)
+    stop = threading.Event()
+    sock = None
+    try:
+        if once:
+            r = svc.tick()
+            console.print(esc(json.dumps(r, default=str)))
+            return
+        if not demo:
+            sock = SocketMode(svc)
+            ok, why = sock.ready()
+            console.print(f"Slack commands: {esc(why)}")
+            if ok:
+                sock.start()
+        ok, why = svc.providers.heartbeat.ready()
+        console.print(("Heartbeat: " if ok else "[red]WARNING:[/] ") + esc(why))
+        console.print(f"Paging loop running every {TICK_SECONDS} s as {esc(svc.instance)}. Ctrl-C to stop.")
+        signal.signal(signal.SIGTERM, lambda *_: stop.set())
+        while not stop.is_set():
+            try:
+                r = svc.tick()
+                if r.get("started") or r.get("fired"):
+                    console.print(esc(json.dumps(r, default=str)))
+            except Exception as exc:  # noqa: BLE001 - keep paging; say what failed
+                console.print(f"[red]tick failed:[/] {type(exc).__name__}")
+            stop.wait(TICK_SECONDS)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if sock:
+            sock.stop()
+        svc.release()
+        rt.close()
+
+
+@response_app.command("test-page")
+def response_test_page(
+    channel: Annotated[str, typer.Option("--channel", help="ntfy, email, sms, voice, pagerduty, slack, teams or heartbeat")],
+    to: Annotated[Optional[str], typer.Option("--to", help="The person (a key under response.people) for ntfy, email, sms and voice.")] = None,
+    yes: Annotated[bool, typer.Option("--yes", help="Don't ask for confirmation.")] = False,
+    state_dir_: StateOpt = None,
+    config_path: ConfigOpt = None,
+    demo: DemoOpt = False,
+) -> None:
+    """Send one clearly labeled test message on one channel. Only when you run it."""
+    from sre_kit.response.engine import ResponseError, ResponseService
+
+    rt = _runtime(demo, state_dir_, config_path, no_llm=True)
+    try:
+        svc = ResponseService(rt)
+        where = f"{channel}" + (f" to {to}" if to else "")
+        if not demo and not yes:
+            typer.confirm(f"Send one test message labeled [TEST] by {where}? This is a real message", abort=True)
+        try:
+            res = svc.test_page(channel, person=to, actor="cli")
+        except ResponseError as exc:
+            _die(str(exc))
+            return
+    finally:
+        rt.close()
+    ok = res.status in ("sent", "delivered")
+    console.print(f"{'[green]' if ok else '[red]'}{res.status.capitalize()}[/]: {esc(res.detail)}")
+    raise typer.Exit(0 if ok else 1)
+
+
+@response_app.command("ack")
+def response_ack(
+    incident_id: Annotated[str, typer.Argument(help="Incident id")],
+    by: Annotated[str, typer.Option("--by", help="Your name")],
+    state_dir_: StateOpt = None,
+    config_path: ConfigOpt = None,
+    demo: DemoOpt = False,
+) -> None:
+    """Acknowledge an incident: paging stops."""
+    from sre_kit.response.engine import ResponseError, ResponseService
+
+    rt = _runtime(demo, state_dir_, config_path, no_llm=True)
+    try:
+        try:
+            ResponseService(rt).acknowledge(incident_id, actor=by)
+        except (ResponseError, KeyError) as exc:
+            _die(str(exc) if isinstance(exc, ResponseError) else f"no incident {incident_id}")
+    finally:
+        rt.close()
+    console.print(f"Acknowledged {esc(incident_id)} as {esc(by)}: paging stopped.")
+
+
+@response_app.command("oncall")
+def response_oncall(
+    state_dir_: StateOpt = None,
+    config_path: ConfigOpt = None,
+    demo: DemoOpt = False,
+    days: Annotated[int, typer.Option(min=1, max=35, help="Look this many days ahead for gaps.")] = 7,
+) -> None:
+    """Who is on call now and next, and any gaps in cover."""
+    from sre_kit.response import oncall
+    from sre_kit.response.store import ResponseStore
+    from sre_kit.store import utcnow
+
+    rt = _runtime(demo, state_dir_, config_path, no_llm=True)
+    try:
+        rc = rt.config.response
+        now = utcnow()
+        ovs = ResponseStore(rt.store).overrides(now=now)
+        if not rc.rotations:
+            _die("no rotations: add response.people and response.rotations to the config", 1)
+        for key, rot in rc.rotations.items():
+            cur, nxt = oncall.who(rc, key, now, ovs)
+            name = rc.people[cur.person].name if cur.person else f"nobody ({cur.source})"
+            line = f"{esc(key)}: {esc(name)}"
+            if cur.until:
+                line += f" until {esc(oncall.local_text(cur.until, rot.timezone))}"
+            if nxt:
+                nn = rc.people[nxt.person].name if nxt.person else f"nobody ({nxt.source})"
+                line += f"; next {esc(nn)}"
+            console.print(line)
+        gaps = oncall.gaps(rc, now, ovs, days=days)
+        for g in gaps:
+            console.print(f"[yellow]gap[/] {esc(g['name'])}: {esc(g['reason'])} "
+                          f"{g['start']:%a %d %b %H:%M} to {g['end']:%a %d %b %H:%M} UTC")
+        if not gaps:
+            console.print(f"No gaps in cover in the next {days} days.")
+    finally:
+        rt.close()
+
+
+@response_app.command("status-page")
+def response_status_page(
+    out: Annotated[Optional[Path], typer.Option("--out", help="Directory to write (default: response.status_page.output_dir).")] = None,
+    state_dir_: StateOpt = None,
+    config_path: ConfigOpt = None,
+    demo: DemoOpt = False,
+) -> None:
+    """Write the static status site (public/ and internal/, each with an RSS feed) to host separately."""
+    from sre_kit.response import statuspage
+    from sre_kit.response.store import ResponseStore
+    from sre_kit.store import iso, utcnow
+
+    rt = _runtime(demo, state_dir_, config_path, no_llm=True)
+    try:
+        target = out or (Path(rt.config.response.status_page.output_dir)
+                         if rt.config.response.status_page.output_dir else None)
+        if target is None:
+            _die("pass --out DIR or set response.status_page.output_dir")
+            return
+        written = statuspage.build(rt.config, rt.store, ResponseStore(rt.store), Path(target), utcnow())
+        count = sum(len(v) for v in written.values())
+        rt.store.set_meta("resp_status_built_at", iso(utcnow()))
+        rt.store.audit("response.status_page", "built", actor="cli", files=count)
+    finally:
+        rt.close()
+    console.print(f"Wrote {count} files to {esc(str(target))}. Publish the public/ folder; keep internal/ private.")
+
+
 def time_sleep_with_dots(s: float) -> None:
     import time
 

@@ -146,7 +146,7 @@ The console has a menu with the six steps, numbered and in order, and Response b
 | 4 Learning | http://localhost:8000/learning | http://localhost:8004 |
 | 5 Prevention | http://localhost:8000/prevention | http://localhost:8005 |
 | 6 Verification | http://localhost:8000/verification | http://localhost:8006 |
-| Response | /response (not built yet) | 8007 |
+| Response | http://localhost:8000/response | http://localhost:8007 |
 
 - `/` is the overview: one card per step showing its state, what needs attention and
   the next action, with open incidents below.
@@ -337,6 +337,106 @@ Alertmanager wants a token). The test alert is a real alert: if your routes page
 alert for that service, it will page someone. It is sent only after you type the phrase,
 and never in demo mode. While a drill is open, every result that would give its answer away
 is hidden everywhere on the page, including the cases built from the same scenario.
+
+### Response
+
+On-call, paging, Slack and Teams, and the status page: the jobs platforms like incident.io do.
+Nine tiles:
+
+| Tile | What it shows |
+|---|---|
+| Active incidents | Severity, lead, roles, state, when the next update is due and how long it has been open |
+| On-call | Who is on call now and next for each rotation, in its time zone (daylight saving included), overrides and swaps, and gaps in cover for the next 7 days. A rotation with set hours is empty outside them on purpose; that shows as "Planned" |
+| Paging | The escalation steps and who each reaches now; acknowledge, escalate and page again. Every attempt shows **Sent**, **Delivered**, **Failed** or **Unknown** |
+| Slack and Teams | Create or link the incident channel, invite responders, and record chosen messages on the timeline |
+| Roles and tasks | Incident lead, communications and operations, each with a checklist, and hand-over notes |
+| Updates | Drafts for responders, managers and customers, and when the next update is due |
+| Status page | Components, current incidents, maintenance and history, public and internal |
+| Follow-ups | Open actions from the Learning tool, with owners and due dates |
+| Delivery health | The last success, failure and test of each channel, the heartbeat, failed pages and queued or failed messages, with retry |
+
+```bash
+sre-kit response run                 # the paging loop and Slack, without the dashboards
+sre-kit response oncall              # who is on call now and next, and gaps
+sre-kit response ack INC-... --by "Your Name"
+sre-kit response test-page --channel ntfy --to alice   # one message labeled [TEST]; asks first
+sre-kit response status-page --out site/               # the static status site
+```
+
+The console (`sre-kit ui`) runs the paging loop in the background too. Only one running copy
+pages at a time: they share a lease in the database, and each page is recorded before it is
+sent, so two copies never send the same page. Set `SRE_KIT_RESPONSE_WORKER=off` to run a copy
+that never pages.
+
+**Paging.** Providers sit behind one interface: ntfy (push), email (SMTP), and Twilio for SMS
+and voice. Set `response.handoff: pagerduty` to let PagerDuty run the escalation instead; the
+kit then sends one trigger per incident and forwards acknowledgments and resolves.
+
+- Only `page`-severity incidents page by default (`response.page_severities`). A person can
+  page anyway for any incident.
+- Repeated alerts join the open incident, so one incident has one escalation. Past
+  `max_pages_per_hour`, pages wait a minute and the escalation says why.
+- **Sent is not seen.** The kit keeps escalating, and starts again from step 1 after the last
+  step, until someone acknowledges: in the dashboard, with `/incident ack` in Slack, or with
+  `sre-kit response ack`. If every page in a step fails, the next step starts at once.
+- Escalation timers are stored in the database and resume after a restart. A page that was
+  being sent when the process stopped is marked Unknown and is not sent again.
+- If the system clock moves back, the current wait restarts. If it jumps forward, one step
+  fires per pass (every 10 s), never all at once.
+
+**Paging needs an always-on server.** A laptop that sleeps misses pages. Run the kit on a
+small server or in a cluster, and **not in the cluster it watches**: if that cluster is down,
+so is the pager. `deploy/response/` has a container image (`Dockerfile`) and Kubernetes
+manifests that pass `sre-kit check`. They run one replica with `Recreate`, because the state
+is one SQLite file; the two warnings this causes are excepted in the manifest with the
+reason. Secrets come from a Secret (`secret.example.yaml` lists them), config from a
+ConfigMap.
+
+**Heartbeat.** Set `SRE_KIT_HEARTBEAT_URL` to a ping URL from an outside monitor (for example
+healthchecks.io or an uptime checker). The paging copy pings it every minute; if the pings
+stop, that monitor alerts you. Without it, the status line and Delivery health warn that
+nothing outside the kit will notice if it stops.
+
+**Slack.** Socket Mode, so no public address is needed. Install the extra
+(`pip install 'sre-incident-kit[slack]'`), create a Slack app with Socket Mode on, and give it:
+
+| Token | Environment variable | Scopes |
+|---|---|---|
+| Bot | `SRE_KIT_SLACK_BOT_TOKEN` (xoxb-) | `commands`, `chat:write`, `channels:manage`, `channels:read` |
+| App | `SRE_KIT_SLACK_APP_TOKEN` (xapp-) | `connections:write` |
+
+Add the `/incident` slash command, and optionally a message shortcut, to record a message on
+the timeline. Commands: `declare <service> <page|ticket|info> <title>`, `status`, `ack`,
+`severity <level>`, `lead <@user>`, `update <text>`, `resolve`. In an incident channel the
+incident id can be left out. Every command checks the user against
+`response.slack.allowed_users`, and the channel against `allowed_channels` or the incident
+channels the kit made or linked. Refusals are audited. Chat text is untrusted: it is stored
+and shown as text, never run. **Nothing that changes a live system is approved from chat.**
+Words like rollback, restart or scale get a link to the Mitigation tool, where the full
+confirmation applies. If Slack is down, the incident goes on and messages queue. They are
+retried with backoff and marked failed after 8 tries, with a Retry button.
+
+**Teams** sends outgoing notifications only, through a Workflows webhook
+(`SRE_KIT_TEAMS_WEBHOOK_URL`). The Teams version can't take commands, acknowledge, create
+channels, invite people or record messages. Use Slack, the dashboard or the CLI for those.
+
+**Status page.** `sre-kit response status-page` (or "Build the site now") writes a static site
+with an RSS feed, in `public/` and `internal/`. Host `public/` somewhere separate, such as
+GitHub Pages, so it stays up when your systems are down. The pages have no scripts and a strict
+Content Security Policy.
+
+- **Public updates are never automatic.** "Check the text" removes internal hostnames, IP
+  addresses, pod names, people's names, secrets and suspected causes, and flags doubtful
+  items: numbers, links, technical terms and words with legal weight. You then see the exact
+  text, and approve that text under your name; any change means checking it again. Flagged
+  items need a tick to accept.
+- With nothing approved the public page says "No known issues" and when it was built. It
+  never says "all systems operational".
+- Internal updates can be automatic: set `response.status_page.internal_auto: true`.
+
+**Testing and demo.** The tests use fake providers only. `sre-kit response test-page` sends one
+message labeled `[TEST]`, only when you run it, after you confirm. In demo mode every page,
+message and heartbeat is simulated, and nothing leaves the machine.
 
 ## Detection pack and the kind lab
 

@@ -457,3 +457,60 @@ Each entry: what was chosen and why (usually: the simpler option).
     and send nothing.
 112. **`gameday_runs` accepts the mode `live`** as well as `replay` and `lab`, for the alert
     path against a real Alertmanager.
+
+## Phase 10: Response
+
+113. **One escalation per incident.** Repeated alerts attach to the open incident (Stage 1
+     grouping), and the escalation table is keyed by incident id (`INSERT OR IGNORE`), so a
+     flood of duplicate alerts produces one escalation.
+114. **Claim before send.** Each page is inserted as an attempt keyed
+     `incident:round:step:person:channel` before the provider is called. A second copy, or a
+     repeat pass, finds the claim and does not send. A claim left in "sending" for 2 minutes
+     (the process died mid-send) becomes **Unknown** and is never re-sent automatically: a
+     duplicate page is less bad than a silent one, but an unknown one stays visible for a
+     person to retry.
+115. **A lease picks one paging copy.** Copies sharing a database take a 60 s lease; only the
+     holder pages, flushes the outbox, sends reminders and pings the heartbeat. Copies with
+     separate databases can't coordinate, so the manifests run one replica with `Recreate`.
+116. **Escalate until acknowledged.** After the last step the policy starts again from step 1
+     (round 2, 3...). Sent never stops paging; only an acknowledgment (dashboard, Slack, CLI)
+     or resolve does. There are no acknowledgment links in pages: a link that acknowledges
+     anything would be a capability URL anyone with the message could use.
+117. **When every page in a step fails, the next step starts at once.** A read timeout is
+     Unknown (it may have gone out), so that step waits normally.
+118. **The rate limit holds, never drops.** Past `max_pages_per_hour` the step waits a minute
+     and the escalation note says why. The hold is audited once.
+119. **Clock changes.** Rotations hand over by local wall-clock time, through daylight saving.
+     If the system clock moves back more than a minute, the current wait restarts. A jump
+     forward fires one step per pass.
+120. **Only page-severity incidents page by default.** Lowering the severity stops paging,
+     unless a person chose "Page anyway".
+121. **PagerDuty hand-off** sends one trigger per incident (claimed like a page) and forwards
+     acknowledge and resolve once each. The kit's own escalation doesn't run.
+122. **Chat messages go through an outbox:** retried with backoff, marked failed after 8 tries,
+     with a Retry button. Paging never waits for chat.
+123. **Public updates need two steps:** the server checks the text and returns it with its
+     sha256; approval must send the same text and hash, a real name (not the default
+     "response dashboard"), and acceptance of any flags. Text the cleaner would still change is
+     refused. The title is checked the same way.
+124. **Responder updates always go on the internal page.** Automatic ones (on acknowledgment,
+     and when an update is due) are posted only when `internal_auto` is on; otherwise a due
+     update sends a single reminder to the incident channel.
+125. **The public page says "No known issues"** with the build time when nothing is approved,
+     never "operational": the page only knows what a person approved.
+126. **Slack scopes are the fewest that work:** `commands`, `chat:write`, `channels:manage`,
+     `channels:read`, plus `connections:write` on the app token. Private channels and reading
+     history aren't requested, so recording a message uses a message shortcut that sends that
+     message's text.
+127. **Teams is outgoing only** (a Workflows webhook). Commands would need a public bot
+     endpoint, which this kit avoids.
+128. **The test page is CLI only**, asks for confirmation, is labeled `[TEST]`, has no incident,
+     and is audited. The dashboard shows the command.
+129. **`SRE_KIT_RESPONSE_WORKER=off`** runs a copy that never pages (the tests set it for
+     every test). Slack Socket Mode starts only in live mode with both tokens set.
+130. **Planned gaps.** A rotation with set hours is empty outside them by design, so those gaps
+     are shown as "Planned" and don't raise the On-call tile. Gaps with no one on the first
+     escalation step still do.
+131. **Static status pages carry their own CSP** (`default-src 'none'; style-src 'self'`) in a
+     meta tag, because the host serving them may not send one.
+

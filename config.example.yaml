@@ -120,6 +120,57 @@ verification:                           # 6 Verification: the Alert path tile (o
   test_service: null                    # the service the test alert names (default: the first in services)
   alert_path_timeout_seconds: 180       # how long to wait for the test alert to become an incident
 
+response:                               # Response: on-call, paging, Slack/Teams, status page (all optional)
+  console_url: http://localhost:8000    # links in pages and chat point here (use the address people can reach)
+  page_severities: [page]               # only these page; others show in the dashboard without paging
+  handoff: none                         # none | pagerduty (PagerDuty runs the escalation; acks are forwarded)
+  max_pages_per_hour: 30                # pages beyond this wait a minute; repeats of one incident never re-page
+  update_interval_minutes: 30           # next update reminder after each update
+  people:
+    alice:
+      name: Alice Example
+      timezone: Europe/London
+      email: alice@example.com
+      phone: "+15550100001"             # SMS and voice through Twilio
+      ntfy_topic: alice-pages           # a long random topic name; anyone who knows it can read it
+      slack_user: U012ABCDEF
+      channels: [ntfy, email]           # tried together at each step: ntfy, email, sms, voice
+  rotations:
+    primary:
+      timezone: Europe/London           # hand-overs follow local time, through daylight saving changes
+      members: [alice]
+      start: "2026-01-05 09:00"         # local time of the first hand-over
+      shift_hours: 168                  # one week each
+      # hours: "09:00-17:00"            # set cover hours; outside them the rotation is empty on purpose
+      # days: [mon, tue, wed, thu, fri]
+  escalation:                           # each step waits, then the next; after the last it starts again
+    - { targets: ["rotation:primary"], wait_minutes: 5 }
+    - { targets: ["rotation:primary", "person:alice"], wait_minutes: 10 }
+  ntfy: { url: null, token_env: SRE_KIT_NTFY_TOKEN }  # e.g. https://ntfy.sh
+  email: { host: null, port: 587, username: null, password_env: SRE_KIT_SMTP_PASSWORD, sender: null, starttls: true }
+  twilio: { account_sid: null, from_number: null, auth_token_env: SRE_KIT_TWILIO_AUTH_TOKEN }
+  pagerduty: { routing_key_env: SRE_KIT_PAGERDUTY_ROUTING_KEY }
+  slack:
+    enabled: false                      # Socket Mode: no public address needed
+    bot_token_env: SRE_KIT_SLACK_BOT_TOKEN   # xoxb-...  scopes: commands, chat:write, channels:manage, channels:read
+    app_token_env: SRE_KIT_SLACK_APP_TOKEN   # xapp-...  scope: connections:write
+    allowed_users: []                   # Slack user ids allowed to run /incident
+    allowed_channels: []                # channel ids (incident channels this kit made or linked are added)
+    announce_channel: null              # manager updates go here
+  teams:
+    enabled: false                      # outgoing notifications only (Workflows webhook)
+    webhook_url_env: SRE_KIT_TEAMS_WEBHOOK_URL
+  heartbeat:
+    url_env: SRE_KIT_HEARTBEAT_URL      # e.g. a healthchecks.io ping URL; it alerts you when pings stop
+    interval_seconds: 60
+  status_page:
+    title: Status
+    output_dir: null                    # write the static site here, then host public/ elsewhere (GitHub Pages)
+    public_url: null
+    internal_auto: false                # true: responder updates also post to the internal page automatically
+    components:
+      web: { name: Website, services: [] }      # services from services: whose incidents affect it
+
 # Argo CD notifications -> POST /webhook/argocd (needs the webhook token). Example template:
 #
 #   service.webhook.sre-kit: |

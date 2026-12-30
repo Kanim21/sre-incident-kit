@@ -1,0 +1,15 @@
+# Copy, fill in from config.example.yaml (the response: block), and apply. Holds no secrets.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sre-kit-config
+  namespace: sre-kit
+data:
+  sre-kit.yaml: |
+    server:
+      allowed_hosts: [sre-kit.example.internal]
+    response:
+      console_url: https://sre-kit.example.internal
+      people: {}
+      rotations: {}
+      escalation: []

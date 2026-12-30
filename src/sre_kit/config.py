@@ -275,6 +275,206 @@ class VerificationConfig(_Model):
     alert_path_timeout_seconds: int = Field(default=180, ge=10, le=1800)
 
 
+_PHONE = r"^\+[1-9][0-9]{6,14}$"
+_KEY = r"^[a-z0-9][a-z0-9_-]{0,39}$"
+PAGE_CHANNELS = ("ntfy", "email", "sms", "voice")
+
+
+def _valid_tz(name: str) -> str:
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+    try:
+        ZoneInfo(name)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise ValueError(f"unknown time zone {name!r} (use an IANA name such as Europe/London)") from None
+    return name
+
+
+class PersonConfig(_Model):
+    """Someone who can be paged. Contact details are not secrets, but the dashboard shows them masked."""
+
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[\w .'-]{1,64}$")
+    timezone: str = "UTC"
+    ntfy_topic: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    email: str | None = Field(default=None, pattern=r"^[^@\s]{1,64}@[^@\s]{1,190}$")
+    phone: str | None = Field(default=None, pattern=_PHONE)
+    #: the Slack member id (U0123ABCD), used for /incident permissions and invites
+    slack_user: str | None = Field(default=None, pattern=r"^[UW][A-Z0-9]{2,20}$")
+    #: how to page this person, tried together at each step
+    channels: list[str] = Field(default_factory=lambda: ["ntfy"])
+
+    _tz = field_validator("timezone")(lambda cls, v: _valid_tz(v))
+
+    @field_validator("channels")
+    @classmethod
+    def _channels(cls, v: list[str]) -> list[str]:
+        bad = [c for c in v if c not in PAGE_CHANNELS]
+        if bad:
+            raise ValueError(f"unknown channel {bad[0]!r}: use {', '.join(PAGE_CHANNELS)}")
+        return v
+
+
+class RotationConfig(_Model):
+    """A rotation: members take turns, ``shift_hours`` each, starting at ``start`` (wall-clock time in
+    ``timezone``). Shifts that are whole days hand over at the same local time across daylight saving."""
+
+    timezone: str = "UTC"
+    start: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}$")
+    shift_hours: int = Field(default=168, ge=1, le=24 * 28)
+    members: list[str] = Field(default_factory=list)
+    #: cover only these local hours each day ("09:00-17:00"); outside them this rotation has no one
+    hours: str | None = Field(default=None, pattern=r"^\d{2}:\d{2}-\d{2}:\d{2}$")
+    #: cover only these days (mon..sun); empty means every day
+    days: list[str] = Field(default_factory=list)
+
+    _tz = field_validator("timezone")(lambda cls, v: _valid_tz(v))
+
+    @field_validator("days")
+    @classmethod
+    def _days(cls, v: list[str]) -> list[str]:
+        names = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+        bad = [d for d in v if d not in names]
+        if bad:
+            raise ValueError(f"unknown day {bad[0]!r}: use {', '.join(names)}")
+        return v
+
+
+class EscalationStep(_Model):
+    """Page these targets ("rotation:primary", "person:alice"), then wait for an acknowledgment."""
+
+    targets: list[str] = Field(min_length=1, max_length=10)
+    wait_minutes: int = Field(default=5, ge=1, le=240)
+
+
+class EmailSettings(_Model):
+    """SMTP for email pages. The password comes from ``password_env`` only."""
+
+    host: str | None = None
+    port: int = Field(default=587, ge=1, le=65535)
+    username: str | None = None
+    password_env: str | None = "SRE_KIT_SMTP_PASSWORD"
+    sender: str | None = None
+    starttls: bool = True
+    timeout_seconds: float = 10.0
+
+
+class TwilioSettings(_Model):
+    """Twilio SMS and voice. The auth token comes from ``auth_token_env`` only."""
+
+    account_sid: str | None = Field(default=None, pattern=r"^AC[0-9a-fA-F]{32}$")
+    auth_token_env: str = "SRE_KIT_TWILIO_AUTH_TOKEN"
+    from_number: str | None = Field(default=None, pattern=_PHONE)
+    api_url: str = "https://api.twilio.com"
+    timeout_seconds: float = 10.0
+
+
+class PagerDutySettings(_Model):
+    """Hand paging off to PagerDuty (Events API v2). The routing key comes from ``routing_key_env``."""
+
+    routing_key_env: str = "SRE_KIT_PAGERDUTY_ROUTING_KEY"
+    api_url: str = "https://events.pagerduty.com"
+    timeout_seconds: float = 10.0
+
+
+class SlackSettings(_Model):
+    """Slack in Socket Mode (no public address). Tokens come from the environment only.
+    Every /incident command is checked against ``allowed_users`` and ``allowed_channels``."""
+
+    enabled: bool = False
+    bot_token_env: str = "SRE_KIT_SLACK_BOT_TOKEN"
+    app_token_env: str = "SRE_KIT_SLACK_APP_TOKEN"
+    api_url: str = "https://slack.com/api"
+    allowed_users: list[str] = Field(default_factory=list)
+    #: channels where /incident works (incident channels the kit creates or links are added automatically)
+    allowed_channels: list[str] = Field(default_factory=list)
+    channel_prefix: str = Field(default="inc-", pattern=r"^[a-z0-9_-]{0,20}$")
+    #: where new incidents and updates are announced (a channel id)
+    announce_channel: str | None = Field(default=None, pattern=r"^[CG][A-Z0-9]{2,20}$")
+    timeout_seconds: float = 10.0
+
+
+class TeamsSettings(_Model):
+    """Microsoft Teams: outgoing notifications through an incoming-webhook URL (a secret: from the environment)."""
+
+    enabled: bool = False
+    webhook_url_env: str = "SRE_KIT_TEAMS_WEBHOOK_URL"
+    timeout_seconds: float = 10.0
+
+
+class HeartbeatSettings(_Model):
+    """A regular request to an external monitor you choose (Healthchecks.io, Uptime Kuma push, Better Stack…),
+    so something outside this tool alerts you when it stops. The URL usually holds a secret: environment only."""
+
+    url_env: str = "SRE_KIT_HEARTBEAT_URL"
+    interval_seconds: int = Field(default=60, ge=15, le=3600)
+    timeout_seconds: float = 10.0
+
+
+class StatusComponent(_Model):
+    """One component of the status page, and the services whose incidents affect it."""
+
+    name: str = Field(min_length=1, max_length=80)
+    services: list[str] = Field(default_factory=list)
+
+
+class StatusPageSettings(_Model):
+    """The static status site (public and internal versions)."""
+
+    title: str = Field(default="Service status", max_length=80)
+    components: dict[str, StatusComponent] = Field(default_factory=dict)
+    #: where `sre-kit response status-page` writes the sites (default: <state>/status-site)
+    output_dir: str | None = None
+    #: the address the public site is hosted at (used for links in the RSS feed)
+    public_url: str | None = None
+    #: publish responder updates to the internal page without a person approving each one
+    internal_auto: bool = False
+    history_days: int = Field(default=90, ge=1, le=730)
+
+
+class ResponseConfig(_Model):
+    """Phase 10: on-call, paging, Slack and Teams, updates and the status page."""
+
+    #: the console's address, put in pages and chat messages so people can find the incident
+    console_url: str | None = None
+    page_severities: list[Severity] = Field(default_factory=lambda: [Severity.PAGE])
+    #: "pagerduty" hands paging to PagerDuty instead of the built-in escalation
+    handoff: str = Field(default="none", pattern=r"^(none|pagerduty)$")
+    max_pages_per_hour: int = Field(default=30, ge=1, le=1000)
+    update_interval_minutes: int = Field(default=30, ge=5, le=1440)
+    people: dict[str, PersonConfig] = Field(default_factory=dict)
+    rotations: dict[str, RotationConfig] = Field(default_factory=dict)
+    escalation: list[EscalationStep] = Field(default_factory=list)
+    ntfy: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_NTFY_TOKEN"))
+    email: EmailSettings = Field(default_factory=EmailSettings)
+    twilio: TwilioSettings = Field(default_factory=TwilioSettings)
+    pagerduty: PagerDutySettings = Field(default_factory=PagerDutySettings)
+    slack: SlackSettings = Field(default_factory=SlackSettings)
+    teams: TeamsSettings = Field(default_factory=TeamsSettings)
+    heartbeat: HeartbeatSettings = Field(default_factory=HeartbeatSettings)
+    status_page: StatusPageSettings = Field(default_factory=StatusPageSettings)
+
+    @field_validator("people", "rotations")
+    @classmethod
+    def _keys(cls, v: dict[str, Any]) -> dict[str, Any]:
+        bad = [k for k in v if not re.match(_KEY, k)]
+        if bad:
+            raise ValueError(f"key {bad[0]!r}: use lowercase letters, digits, '_' and '-'")
+        return v
+
+    def model_post_init(self, _: Any) -> None:
+        for name, rot in self.rotations.items():
+            for m in rot.members:
+                if m not in self.people:
+                    raise ValueError(f"rotations.{name}: member {m!r} is not in response.people")
+        for i, step in enumerate(self.escalation):
+            for t in step.targets:
+                kind, _, key = t.partition(":")
+                pool = {"rotation": self.rotations, "person": self.people}.get(kind)
+                if pool is None or key not in pool:
+                    raise ValueError(f"escalation[{i}]: target {t!r} must be rotation:<name> or person:<key> "
+                                     "naming one in this file")
+
+
 class ServerConfig(_Model):
     """Dashboard and webhook protection."""
 
@@ -314,6 +514,7 @@ class Config(_Model):
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
     triage: TriageSettings = Field(default_factory=TriageSettings)
     learning: LearningSettings = Field(default_factory=LearningSettings)
+    response: ResponseConfig = Field(default_factory=ResponseConfig)
     #: set at load time, never read from the file
     source_path: str | None = Field(default=None, exclude=True)
 

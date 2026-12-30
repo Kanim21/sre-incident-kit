@@ -32,3 +32,29 @@ execution:
   kube_context: demo-cluster
 scan:
   paths: []
+response:
+  console_url: http://localhost:8000
+  max_pages_per_hour: 30
+  update_interval_minutes: 30
+  people:
+    ana: {name: Ana Demo, timezone: Europe/London, ntfy_topic: demo-ana, email: ana@example.test, slack_user: U0DEMOANA, channels: [ntfy, email]}
+    ben: {name: Ben Demo, timezone: America/New_York, ntfy_topic: demo-ben, phone: "+15550100001", slack_user: U0DEMOBEN, channels: [ntfy, sms]}
+    chi: {name: Chi Demo, timezone: Asia/Singapore, email: chi@example.test, slack_user: U0DEMOCHI, channels: [email, voice], phone: "+15550100002"}
+    dev: {name: Dev Demo, timezone: Europe/London, email: dev@example.test, channels: [email]}
+  rotations:
+    primary: {timezone: Europe/London, start: "2026-01-05 09:00", shift_hours: 168, members: [ana, ben, chi]}
+    secondary: {timezone: America/New_York, start: "2026-01-05 09:00", shift_hours: 168, members: [ben, chi, ana]}
+    managers: {timezone: Europe/London, start: "2026-01-05 09:00", shift_hours: 168, members: [dev], hours: "09:00-18:00", days: [mon, tue, wed, thu, fri]}
+  escalation:
+    - {targets: ["rotation:primary"], wait_minutes: 5}
+    - {targets: ["rotation:secondary"], wait_minutes: 10}
+    - {targets: ["rotation:managers"], wait_minutes: 15}
+  slack: {enabled: true, allowed_users: [U0DEMOANA, U0DEMOBEN, U0DEMOCHI], allowed_channels: [C0DEMOANN], announce_channel: C0DEMOANN}
+  teams: {enabled: true}
+  status_page:
+    title: Example Shop status
+    public_url: https://status.example.test
+    components:
+      storefront: {name: Storefront, services: [search]}
+      checkout: {name: Checkout, services: [checkout]}
+      payments: {name: Payments, services: [payments]}

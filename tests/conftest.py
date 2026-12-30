@@ -26,3 +26,19 @@ def demo_alert() -> dict:
 def _no_scan_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     """Prevention scans use only the built-in checks unless a test opts in with fake tools."""
     monkeypatch.setenv("SRE_KIT_SCAN_TOOLS", "off")
+
+
+RESPONSE_SECRETS = ("SRE_KIT_SLACK_BOT_TOKEN", "SRE_KIT_SLACK_APP_TOKEN", "SRE_KIT_TEAMS_WEBHOOK_URL",
+                    "SRE_KIT_HEARTBEAT_URL", "SRE_KIT_NTFY_TOKEN", "SRE_KIT_TWILIO_AUTH_TOKEN",
+                    "SRE_KIT_PAGERDUTY_ROUTING_KEY", "SRE_KIT_SMTP_PASSWORD")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sending(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test can reach a real pager, chat or heartbeat: their secrets are cleared and the paging loop is off.
+
+    Response tests opt in with fake providers.
+    """
+    for name in RESPONSE_SECRETS:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SRE_KIT_RESPONSE_WORKER", "off")
