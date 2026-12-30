@@ -161,7 +161,7 @@ CREATE TABLE IF NOT EXISTS scans (
 );
 CREATE TABLE IF NOT EXISTS suppressions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    fingerprint TEXT NOT NULL,                  -- rule_id:file:resource
+    fingerprint TEXT NOT NULL,                  -- a finding's fingerprint (rule:file:resource:reason hash)
     rule_id    TEXT NOT NULL,
     reason     TEXT NOT NULL CHECK (length(trim(reason)) > 0),
     expires_at TEXT NOT NULL,
@@ -305,6 +305,27 @@ CREATE TABLE IF NOT EXISTS timeline_edits (      -- corrections and hides of mer
 CREATE INDEX IF NOT EXISTS idx_timeline_edits ON timeline_edits (doc_key, entry_key, id);
 CREATE TRIGGER IF NOT EXISTS timeline_edits_no_update BEFORE UPDATE ON timeline_edits
 BEGIN SELECT RAISE(ABORT, 'timeline edits are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS suppressions_no_update BEFORE UPDATE ON suppressions
+BEGIN SELECT RAISE(ABORT, 'suppressions are append-only; revoke instead'); END;
+CREATE TRIGGER IF NOT EXISTS suppressions_no_delete BEFORE DELETE ON suppressions
+BEGIN SELECT RAISE(ABORT, 'suppressions are append-only; revoke instead'); END;
+CREATE TABLE IF NOT EXISTS suppression_revokes (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    suppression_id INTEGER NOT NULL UNIQUE REFERENCES suppressions(id),
+    actor          TEXT,
+    at             TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lesson_links (        -- which check prevents a repeat of an action item; latest wins
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    action_id  INTEGER NOT NULL REFERENCES action_items(id),
+    rule       TEXT NOT NULL,                     -- a rule id, a change kind (change:<kind>), or '' for none
+    actor      TEXT,
+    at         TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS lesson_links_no_update BEFORE UPDATE ON lesson_links
+BEGIN SELECT RAISE(ABORT, 'lesson links are append-only'); END;
+CREATE TRIGGER IF NOT EXISTS lesson_links_no_delete BEFORE DELETE ON lesson_links
+BEGIN SELECT RAISE(ABORT, 'lesson links are append-only'); END;
 CREATE TABLE IF NOT EXISTS adr_drafts (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
     doc_key     TEXT NOT NULL,
@@ -798,6 +819,61 @@ class IncidentStore:
             d = dict(r)
             d["counts"], d["findings"], d["tools"] = json.loads(d["counts"]), json.loads(d["findings"]), json.loads(d["tools"])
             out.append(d)
+        return out
+
+    def last_scan(self, target: str, *, before_id: int | None = None) -> dict[str, Any] | None:
+        """The newest scan of ``target`` (older than scan ``before_id`` when given)."""
+        sql, params = "SELECT * FROM scans WHERE target = ?", (target,)
+        if before_id is not None:
+            sql, params = sql + " AND id < ?", (target, before_id)
+        rows = self.query(sql + " ORDER BY id DESC LIMIT 1", params)
+        if not rows:
+            return None
+        d = dict(rows[0])
+        d["counts"], d["findings"], d["tools"] = json.loads(d["counts"]), json.loads(d["findings"]), json.loads(d["tools"])
+        return d
+
+    def add_suppression(self, fingerprint: str, rule_id: str, reason: str, expires_at: datetime, *,
+                        created_by: str | None) -> int:
+        """Suppress one finding until ``expires_at``. The reason is required."""
+        if not reason.strip():
+            raise ValueError("a suppression needs a reason")
+        with self.tx() as c:
+            cur = c.execute("INSERT INTO suppressions (fingerprint, rule_id, reason, expires_at, created_by, created_at) "
+                            "VALUES (?, ?, ?, ?, ?, ?)",
+                            (fingerprint, rule_id, reason.strip(), iso(expires_at), created_by, iso(utcnow())))
+            return int(cur.lastrowid or 0)
+
+    def revoke_suppression(self, suppression_id: int, *, actor: str | None) -> bool:
+        """End a suppression early. False if it doesn't exist or was already revoked."""
+        with self.tx() as c:
+            if not c.execute("SELECT 1 FROM suppressions WHERE id = ?", (suppression_id,)).fetchone():
+                return False
+            if c.execute("SELECT 1 FROM suppression_revokes WHERE suppression_id = ?", (suppression_id,)).fetchone():
+                return False
+            c.execute("INSERT INTO suppression_revokes (suppression_id, actor, at) VALUES (?, ?, ?)",
+                      (suppression_id, actor, iso(utcnow())))
+            return True
+
+    def suppressions(self) -> list[dict[str, Any]]:
+        """Every suppression, oldest first, with ``revoked_at``/``revoked_by`` when revoked."""
+        rows = self.query("SELECT s.*, r.at AS revoked_at, r.actor AS revoked_by FROM suppressions s "
+                          "LEFT JOIN suppression_revokes r ON r.suppression_id = s.id ORDER BY s.id")
+        return [dict(r) for r in rows]
+
+    def link_lesson(self, action_id: int, rule: str, *, actor: str | None) -> None:
+        """Record which check prevents a repeat of action item ``action_id`` ('' clears the link)."""
+        with self.tx() as c:
+            if not c.execute("SELECT 1 FROM action_items WHERE id = ?", (action_id,)).fetchone():
+                raise KeyError(f"no action item {action_id}")
+            c.execute("INSERT INTO lesson_links (action_id, rule, actor, at) VALUES (?, ?, ?, ?)",
+                      (action_id, rule, actor, iso(utcnow())))
+
+    def lesson_links(self) -> dict[int, dict[str, Any]]:
+        """The latest link of each action item: {action_id: {rule, actor, at}}."""
+        out: dict[int, dict[str, Any]] = {}
+        for r in self.query("SELECT * FROM lesson_links ORDER BY id"):
+            out[int(r["action_id"])] = {"rule": r["rule"], "actor": r["actor"], "at": r["at"]}
         return out
 
     def save_gameday_run(self, batch: str, scenario: str, *, category: str, mode: str, passed: bool,

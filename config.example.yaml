@@ -84,7 +84,12 @@ execution:
   recovery_window_minutes: 5
 
 scan:
-  paths: []                              # folders the Prevention dashboard may scan, e.g. [~/src/omni-obs-platform/k8s]
+  paths: []                              # the only folders Prevention and `sre-kit check` may scan (read-only), e.g. [~/src/omni-obs-platform]
+  service_label: service                 # alert rules must carry this label
+  runbook_base_url: null                 # e.g. https://github.com/me/repo/blob/main/ : such runbook links must name a file that exists
+  extra_jobs: []                         # scrape jobs defined outside the scanned folders
+  external_tools: true                   # use kustomize, helm, kube-linter, promtool, tfsec/trivy/checkov when installed
+  tool_timeout_seconds: 120
 
 poll:
   enabled: true                          # evaluate every signal on an interval (in `sre-kit serve` and the dashboards)

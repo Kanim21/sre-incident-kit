@@ -225,6 +225,15 @@ class ScanConfig(_Model):
     """Folders the dashboard may scan for guardrail findings."""
 
     paths: list[str] = Field(default_factory=list)
+    #: the label an alert needs so it routes to an owner
+    service_label: str = Field(default="service", pattern=r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+    #: a runbook_url starting with this is a file in the scanned folders (the rest of the URL is its path)
+    runbook_base_url: str | None = None
+    #: scrape jobs defined outside the scanned folders (so queries for them aren't flagged)
+    extra_jobs: list[str] = Field(default_factory=list)
+    #: use kustomize, helm, kube-linter, promtool and a Terraform scanner when installed
+    external_tools: bool = True
+    tool_timeout_seconds: int = Field(default=120, ge=5, le=900)
 
 
 class PollConfig(_Model):

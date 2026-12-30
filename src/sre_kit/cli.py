@@ -38,7 +38,7 @@ from sre_kit.stages.s1_detect import actionable, ingest_webhook, parse_webhook
 from sre_kit.stages.s2_triage import TriageConfig
 from sre_kit.stages.s3_mitigate import execution_argv, execution_blockers, plan_rollback, run_mitigation
 from sre_kit.stages.s4_learn import write_postmortem
-from sre_kit.stages.s5_prevent import Level, exit_code, scan
+from sre_kit.stages.s5_prevent import Level, exit_code
 from sre_kit.stages.s6_verify import run_gameday
 from sre_kit.store import IncidentRecord
 from sre_kit.triage_actions import parse_time, start_from_service
@@ -430,30 +430,86 @@ def check(
     demo: DemoOpt = False,
     fmt: Annotated[str, typer.Option("--format", help="table | github | json")] = "table",
     fail_on: Annotated[str, typer.Option("--fail-on", help="critical | warning")] = "critical",
+    baseline: Annotated[Optional[Path], typer.Option(
+        "--baseline", help="JSON from an earlier `check --format json`: findings in it are 'existing'.")] = None,
+    new_only: Annotated[bool, typer.Option("--new-only", help="Fail only on findings not in --baseline.")] = False,
+    no_tools: Annotated[bool, typer.Option("--no-tools", help="Built-in checks only (no kustomize, helm, "
+                                           "kube-linter, promtool or Terraform scanner).")] = False,
+    config: ConfigOpt = None,
 ) -> None:
-    """Stage 5: pre-merge guardrails for K8s YAML, Terraform and alert rules. Exits 1 on findings."""
+    """Stage 5: pre-merge guardrails for K8s YAML, Terraform and alert rules. Exits 1 on findings.
+
+    Never changes the scanned files. With scan.paths set in the config, only those folders may be scanned.
+    """
+    from sre_kit import prevention as pv
+    from sre_kit.config import ConfigError, load_config
+    from sre_kit.demo import demo_config
+
     target = path or (fixtures_dir() / "sample_manifests" if demo else None)
     if target is None or not target.exists():
         _die("pass a path to scan, or --demo")
     if fail_on not in {"critical", "warning"} or fmt not in {"table", "github", "json"}:
         _die("--format must be table|github|json and --fail-on critical|warning")
-    findings = scan(target)
+    if new_only and baseline is None:
+        _die("--new-only needs --baseline FILE (the JSON of an earlier `sre-kit check --format json`)")
+    try:
+        cfg = demo_config() if demo else load_config(config)
+    except ConfigError as exc:
+        _die(str(exc))
+    allowed = [Path(os.path.expanduser(p)).resolve() for p in cfg.scan.paths]
+    if not demo and allowed and not pv.inside(target, allowed):
+        _die(f"{target} is outside the folders scan.paths allows: " + ", ".join(str(a) for a in allowed))
+    known: set[str] | None = None
+    if baseline is not None:
+        try:
+            if baseline.stat().st_size > 50 * 1024 * 1024:
+                _die("--baseline file is larger than 50 MB")
+            data = json.loads(baseline.read_text())
+        except (OSError, json.JSONDecodeError) as exc:
+            _die(f"can't read --baseline: {type(exc).__name__}")
+        rows = data.get("findings", []) if isinstance(data, dict) else data
+        if not isinstance(rows, list):
+            _die("--baseline must be the JSON output of `sre-kit check --format json`")
+        known = {str(r["fingerprint"]) for r in rows if isinstance(r, dict) and r.get("fingerprint")}
+    tools = pv.Tools.discover(enabled=cfg.scan.external_tools and not no_tools and not demo,
+                              timeout=cfg.scan.tool_timeout_seconds)
+    try:
+        report = pv.scan_target(target, opts=pv.options(cfg), tools=tools)
+    finally:
+        tools.close()
+    findings = report.findings
+    is_new = {f.fingerprint: known is None or f.fingerprint not in known for f in findings}
+    failing = [f for f in findings if is_new[f.fingerprint]] if new_only else findings
     if fmt == "github":
-        for f in findings:
+        for f in failing:
             print(f.github())
+        for u in report.unknowns:
+            print(f"::notice title=Unknown ({u['category']})::{u['what']}: {u['reason']}".replace("\n", " "))
     elif fmt == "json":
-        print(json.dumps([{**f.__dict__, "level": f.level.name.lower()} for f in findings], indent=2))
+        print(json.dumps([{**f.as_dict(), "new": is_new[f.fingerprint]} for f in findings], indent=2))
     else:
         table = Table(title=f"Guardrail findings: {target}")
-        for col in ("level", "file:line", "rule", "resource", "message"):
+        cols = ["level", "file:line", "rule", "resource", "message"] + (["new"] if known is not None else [])
+        for col in cols:
             table.add_column(col)
         for f in findings:
             color = "red" if f.level is Level.CRITICAL else "yellow"
-            table.add_row(f"[{color}]{f.level.name.lower()}[/]", esc(f"{f.file}:{f.line}"), f.rule, esc(f.resource), esc(f.message))
+            row = [f"[{color}]{f.level.name.lower()}[/]", esc(f"{f.file}:{f.line}"), esc(f.rule), esc(f.resource),
+                   esc(f.message)]
+            table.add_row(*row, *(["new" if is_new[f.fingerprint] else "existing"] if known is not None else []))
         console.print(table if findings else "[green]no findings[/]")
         crit = sum(f.level is Level.CRITICAL for f in findings)
-        console.print(f"{crit} critical, {len(findings) - crit} warning")
-    raise typer.Exit(exit_code(findings, Level[fail_on.upper()]))
+        line = f"{crit} critical, {len(findings) - crit} warning"
+        if known is not None:
+            line += f"; {sum(is_new.values())} new against the baseline"
+        if report.ignored:
+            line += f"; {len(report.ignored)} excepted by ignore-check annotations"
+        console.print(line)
+        for u in report.unknowns:
+            console.print(f"[magenta]Unknown[/] ({esc(u['category'])}) {esc(u['what'])}: {esc(u['reason'])}")
+        used = [k for k, v in tools.status.items() if v["status"] == "used"]
+        console.print("tools used: " + (", ".join(used) if used else "built-in checks only"))
+    raise typer.Exit(exit_code(failing, Level[fail_on.upper()]))
 
 
 @app.command()

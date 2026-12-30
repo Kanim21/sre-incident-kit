@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: StatefulSet
 metadata:
   name: loki
+  annotations:
+    ignore-check.sre-kit/single-replica: "single-node kind lab: one replica is enough and keeps it small"
   labels:
     app.kubernetes.io/name: loki
 spec:

@@ -61,6 +61,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: prometheus
+  annotations:
+    ignore-check.sre-kit/single-replica: "single-node kind lab: one replica is enough and keeps it small"
+    ignore-check.sre-kit/unsafe-rollout: "Recreate on purpose: the data volume is ReadWriteOnce and two pods can't share it"
   labels:
     app: prometheus
 spec:

@@ -359,3 +359,56 @@ Each entry: what was chosen and why (usually: the simpler option).
     attachment and is not cached.
 88. **Demo coverage says "not connected".** Demo data is not a real connection.
 
+
+## Phase 8: Prevention tool
+
+89. **Terraform is parsed by the kit's own HCL parser** (`sre_kit/hcl.py`). It handles
+    blocks, attributes, lists, objects, heredocs, comments and expressions, with line
+    numbers. Adding python-hcl2 would bring a new dependency. A file that doesn't parse
+    is a critical `hcl-parse-error`, never a pass.
+90. **PromQL is checked by the kit's own validator** (`sre_kit/promql.py`). It was checked
+    against promtool 2.51 on the test expressions. It is stricter than promtool in one way:
+    a rule whose result is a range vector or a string is rejected. promtool only parses
+    rules, but Prometheus fails such a rule when it evaluates it. When promtool is
+    installed, its findings are merged in as well.
+91. **A finding's fingerprint is rule, file, object and a hash of the reason, without the
+    line.** Moving code doesn't make a finding "new". The same fingerprint is used by
+    `sre-kit check --baseline` and by suppressions.
+92. **The first scan of a folder is the baseline.** Nothing is "new" until there is a
+    previous scan to compare with. History shows "first scan". A suppressed finding counts
+    as neither fixed nor new.
+93. **Suppressions need a reason (at least 5 characters) and an end date at most 365 days
+    away.** They are append-only. Revoking one adds a row and never deletes or edits the
+    suppression. An expired suppression stops hiding its finding.
+94. **Annotation exceptions need a reason.** `ignore-check.sre-kit/<rule>: "<reason>"` on
+    an object excepts that rule for that object. An empty reason doesn't count. The lab
+    and detection-pack manifests carry such annotations for their deliberate host access
+    (node-exporter, Fluent Bit) and single replicas.
+95. **External tools.** A tool is used when it is on PATH, or when `SRE_KIT_<TOOL>` names
+    a binary. `SRE_KIT_SCAN_TOOLS=off` and `scan.external_tools: false` turn them off. The
+    tests run with them off unless a test uses fakes. Tools run with no shell, a temporary
+    home, `KUBECONFIG=/dev/null`, a timeout and output capped at 20 MB.
+96. **Duplicates are merged by file, object, container and an equivalent rule.** A
+    kube-linter check with no built-in equivalent stays as `kube-linter:<check>`. A
+    Terraform scanner finding stays as `<tool>:<id>` unless its id or title maps to a
+    built-in rule. Only the first installed Terraform scanner runs (tfsec, Trivy, then
+    Checkov). None is installed on the build machine, so their parsers are tested with
+    recorded JSON shapes only.
+97. **Rendering.** Only kustomizations that no other kustomization references, and that
+    are not Components, are rendered. One that refers to a remote base (directly or
+    through another), or that can't be parsed, is never rendered, so nothing is fetched.
+    It is shown as Unknown. Rendered findings map back to the object's source file, or to
+    the kustomization or Chart.yaml when the object has no single source.
+98. **Demo mode uses the built-in checks only,** so the demo gives the same result on
+    every machine. Its Risky change repository is built from `fixtures/prevention_history`
+    with fixed authors and dates.
+99. **Risky change reads Git with hooks, fsmonitor, protocols and global/system config
+    turned off.** Refs must look like a branch, tag or commit (no `..` and no leading
+    `-`), and the repository must be inside `scan.paths`. Commit messages are never read.
+    Secret values are never shown: only that they changed.
+100. **Lesson links are suggested from words in the action item but chosen by a person.**
+    A link can point at a rule or at a risky-change kind (`change:timeout`). Links are
+    append-only, and the latest one wins.
+101. **`sre-kit check` keeps its old behavior by default** (exit 1 on critical findings,
+    the same formats). `--baseline FILE --new-only` fails on new findings only. With
+    `scan.paths` set, a folder outside it is refused.

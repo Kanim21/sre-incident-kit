@@ -1,0 +1,23 @@
+groups:
+  - name: shop
+    rules:
+      - alert: CheckoutHighLatency
+        expr: histogram_quantile(0.99, sum by (le) (rate(http_request_duration_seconds_bucket{job="checkout"}[5m]))) > 0.5
+        for: 10m
+        labels: {severity: page, service: checkout}
+        annotations:
+          summary: Checkout p99 latency is above 500 ms
+          runbook_url: runbooks/checkout-latency.md
+      - alert: PaymentsErrors
+        expr: sum by (service) (rate(http_requests_total{job="paymnets",code=~"5.."}[5m])) > 0.05
+        labels: {severity: page, service: payments}
+        annotations:
+          runbook_url: runbooks/payments-errors.md
+      - alert: SearchDown
+        expr: up{job="search"} == 0
+        labels: {severity: ticket}
+      - alert: CartErrorBudgetBurn
+        expr: sum(rate(http_requests_total{job="checkout",code=~"5.."}[5m]) by (service) > 0.05
+        labels: {severity: page, service: cart}
+        annotations:
+          runbook_url: runbooks/checkout-latency.md

@@ -2,6 +2,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: sre-kit-trace-collector
+  annotations:
+    ignore-check.sre-kit/single-replica: "single-node kind lab: one replica is enough and keeps it small"
+    ignore-check.sre-kit/liveness-same-as-readiness: "stateless collector with no dependencies: ready and alive are the same thing"
   labels:
     app.kubernetes.io/name: sre-kit-trace-collector
 spec:

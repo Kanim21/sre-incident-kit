@@ -55,7 +55,7 @@ or `SRE_KIT_HOME`).
 | 2 Triage | `sre-kit triage` | Four checks: **(a)** 401/403 and 502/503 spikes vs a 15m baseline; **(b)** change markers from SQLite; **(c)** CPU/mem >= 95% of limit with RPS within +/-10%; **(d)** canary error > 3x stable. Score = `0.35*proximity + 0.50*class_match + 0.15*service_match`. |
 | 3 Mitigate | `sre-kit mitigate [--execute]` | Maps the culprit to `argocd app rollback <app> <prev_id>`, `kubectl rollout undo deployment/<d> -n <ns> [--to-revision=N]`, or the rollback recorded with the change. |
 | 4 Learn | `sre-kit postmortem` | Blameless Markdown with Timeline, Impact & Burn Rate, Contributing Factors, What Worked / What Didn't, and Action Items / ADR. `--llm-summary` adds a clearly labeled narrative. |
-| 5 Prevent | `sre-kit check PATH` | K8s: missing requests/limits, `:latest` or untagged images, missing readiness probes, any `*timeout*: 0`. Also Terraform `timeout = 0`, and alert rules missing `runbook_url` or with broken `adr` links. |
+| 5 Prevent | `sre-kit check PATH` | Kubernetes workload basics, resilience and security, Terraform (parsed as HCL), and alert rules (PromQL, scraped jobs, runbooks, service labels). kube-linter, promtool, a Terraform scanner, Kustomize and Helm are used when installed. See [5 Prevention](#5-prevention). |
 | 6 Verify | `sre-kit gameday` | Replays a 401 spike after secret rotation, a 502 spike after an ingress timeout change, a memory flatline without a traffic spike, and a canary regression through Stages 1-3. |
 
 Incident windows: the alert's `startsAt` is T0. The incident window runs from T0-10m for
@@ -116,6 +116,19 @@ receivers:
 
 Use `--fail-on warning` to also block on warnings (for example, a missing CPU limit).
 
+To fail only on findings a change **adds**, keep the JSON of a scan of the default branch
+and compare against it:
+
+```yaml
+- run: git worktree add ../base origin/main && sre-kit check ../base --format json > base.json || true
+- run: sre-kit check . --baseline base.json --new-only --format github
+```
+
+Findings are matched by a fingerprint of rule, file, object and reason, not line, so
+moving code around doesn't make a finding "new". With `scan.paths` set in the config,
+`check` refuses any folder outside those paths. `--no-tools` runs the built-in checks only.
+`check` never changes the files it scans.
+
 ## Dashboards: the Incident Console
 
 ```bash
@@ -131,7 +144,7 @@ The console has a menu with the six steps, numbered and in order, and Response b
 | 2 Triage | http://localhost:8000/triage | http://localhost:8002 |
 | 3 Mitigation | http://localhost:8000/mitigation | http://localhost:8003 |
 | 4 Learning | http://localhost:8000/learning | http://localhost:8004 |
-| 5 Prevention | /prevention (not built yet) | 8005 |
+| 5 Prevention | http://localhost:8000/prevention | http://localhost:8005 |
 | 6 Verification | /verification (not built yet) | 8006 |
 | Response | /response (not built yet) | 8007 |
 
@@ -265,6 +278,33 @@ Eight tiles for the postmortem of the selected incident:
 Anything the evidence doesn't support says **Needs your input**. Search covers the latest
 version of every postmortem. "Write one by hand" starts a postmortem for an incident the
 other tools never saw. It has no evidence, so you enter the times and impact yourself.
+
+### 5 Prevention
+
+Eight tiles over the folders listed in `scan.paths` (in demo: `fixtures/prevention_demo`):
+
+| Tile | What it checks |
+|---|---|
+| Workload basics | Requests and limits, limits below requests, mutable image tags, readiness probes, liveness probes identical to readiness or too quick for a slow start, startup probes with no liveness probe, probe timeouts longer than their period, probe ports the container doesn't declare, zero timeouts |
+| Resilience | A single replica, no PodDisruptionBudget, no spread across nodes, `Recreate` rollouts and rolling updates that can take every replica down or never progress |
+| Security | Privileged containers, host network/PID/IPC, hostPath and hostPort, running as root, privilege escalation, dangerous capabilities, plain-text secrets (values are never shown), broad RBAC |
+| Terraform | Network rules open to `0.0.0.0/0` or `::/0`, deletion protection off, no final snapshot, unencrypted storage. Files are parsed as HCL (blocks, heredocs, comments, lists), not line by line |
+| Alerts and SLOs | Invalid PromQL, queries for `job`s no scrape config in the folder defines, missing `runbook_url` or service label, runbook links to files that don't exist |
+| Risky change | Compare two Git versions (branch, tag or commit) of an allowed repository: timeouts, limits, secrets, ingress and migrations that changed. Read-only; commit messages aren't read |
+| Lessons | Each postmortem action item and the check that now prevents a repeat (suggested from its words; you choose), and actions with no check |
+| History | Findings over time, new against the previous scan, fixed, suppressions (reason and end date, at most a year) and `ignore-check.sre-kit/<rule>` annotations with their reasons |
+
+Every finding has a stable rule ID, file, line, reason and suggested fix. When installed,
+`kustomize` and `helm` render overlays and charts (remote bases are never fetched), and
+kube-linter, promtool and the first of tfsec, Trivy or Checkov add their findings; a
+duplicate of a built-in finding adds its name to that finding instead of a second row.
+A tool that is missing or fails shows **Unknown** with the reason, never a pass. The tools
+run with no shell, a temporary home, `KUBECONFIG=/dev/null`, a timeout and capped output.
+Set `scan.external_tools: false` to use the built-in checks only.
+
+To except one object on purpose, annotate it with the reason:
+`ignore-check.sre-kit/single-replica: "batch worker; one is enough"`. An empty reason
+doesn't count.
 
 ## Detection pack and the kind lab
 

@@ -58,11 +58,14 @@ def test_pack_dir_points_at_the_pack() -> None:
 def test_sre_kit_check_passes_on_the_pack() -> None:
     findings = scan(PACK)
     assert exit_code(findings) == 0, [f"{f.file}:{f.line} {f.message}" for f in findings]
-    # The pack's own files have no warnings either. The only warnings are in omni-obs/proof/,
-    # verbatim copies of omni-obs's existing rules, which lack runbook_url (see omni-obs/README.md).
+    # The pack's own files have no warnings either (deliberate lab exceptions carry an
+    # ignore-check.sre-kit/<rule> annotation with the reason). The only warnings are in
+    # omni-obs/proof/, verbatim copies of omni-obs's existing rules, which lack runbook_url
+    # (see omni-obs/README.md).
     own = [f for f in findings if not f.file.startswith("omni-obs/proof/")]
     assert own == [], [f"{f.file}:{f.line} {f.message}" for f in own]
-    assert {f.rule for f in findings} <= {"missing-runbook"}
+    # Phase 8 added missing-service-label: those copies have no service label either.
+    assert {f.rule for f in findings} <= {"missing-runbook", "missing-service-label"}
 
 
 def test_kustomize_patch_files_are_not_checked_as_workloads(tmp_path: Path) -> None:

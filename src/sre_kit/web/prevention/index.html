@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{CSRF}}">
+<meta name="sre-mode" content="{{MODE}}">
+<meta name="sre-root" content="{{ROOT}}">
+<meta name="sre-shell" content="{{SHELL}}">
+<title>{{TITLE}}</title>
+<link rel="stylesheet" href="{{ROOT}}/static/shared/base.css">
+<link rel="stylesheet" href="{{ROOT}}/static/prevention/prevention.css">
+<link rel="icon" href="{{ROOT}}/static/shared/icon.svg" type="image/svg+xml">
+</head>
+<body data-tool="prevention">
+{{DEMO_BANNER}}
+<a class="skip" href="#main">Skip to content</a>
+<div class="layout">
+<nav id="menu" class="side" aria-label="Tools">
+  <div class="side-head">
+    <a id="brand" class="brand" href="/">Incident Console</a>
+    <button id="menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="menu-list">Menu</button>
+  </div>
+  <ol id="menu-list" class="menu-list"><li class="hint">Loading the menu…</li></ol>
+</nav>
+<div class="wrap">
+<section id="progress" class="progress panel" hidden aria-label="Selected incident"></section>
+<header class="top">
+  <h1>{{HEADING}}</h1>
+  <p class="question">{{QUESTION}}</p>
+</header>
+<section id="status" class="status" role="status" aria-live="polite">Loading…</section>
+<main id="main">
+  <section aria-labelledby="board-h">
+    <h2 id="board-h" class="sr-only">Prevention tiles</h2>
+    <div id="board" class="board"></div>
+  </section>
+  <section id="detail" class="panel" aria-labelledby="detail-h">
+    <div class="panel-head">
+      <h2 id="detail-h">Scans</h2>
+      <div class="form-row">
+        <label>Your name (recorded with each change)
+          <input id="actor" maxlength="64" autocomplete="name" placeholder="on-call engineer">
+        </label>
+        <button id="rescan" type="button">Scan again</button>
+      </div>
+    </div>
+    <p class="muted">Scans are read-only: your files are never changed. Only folders in <code>scan.paths</code> are scanned. Open a tile for its findings, each with a rule ID, file, line, reason and suggested fix. In CI, <code>sre-kit check --baseline previous.json --new-only</code> fails only on new findings.</p>
+    <div id="msg"></div>
+    <div class="lgrid">
+      <div class="lbox"><h3>Folders</h3><div id="targets"></div></div>
+      <div class="lbox"><h3>Tools</h3><div id="tools"></div></div>
+    </div>
+  </section>
+  <section id="coverage" class="panel coverage" aria-labelledby="coverage-h"></section>
+</main>
+</div>
+</div>
+<script src="{{ROOT}}/static/shared/base.js"></script>
+<script src="{{ROOT}}/static/prevention/prevention.js"></script>
+</body>
+</html>

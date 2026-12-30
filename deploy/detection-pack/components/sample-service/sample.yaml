@@ -2,6 +2,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: sample-stable
+  annotations:
+    ignore-check.sre-kit/single-replica: "single-node kind lab: one replica is enough and keeps it small"
   labels:
     app.kubernetes.io/name: sample
     track: stable
@@ -72,6 +74,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: sample-canary
+  annotations:
+    ignore-check.sre-kit/single-replica: "the canary is one pod by design; the lab compares it with sample-stable"
   labels:
     app.kubernetes.io/name: sample
     track: canary
@@ -142,6 +146,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: sample-load
+  annotations:
+    ignore-check.sre-kit/single-replica: "load generator, not a service"
+    ignore-check.sre-kit/liveness-same-as-readiness: "load generator with no dependencies: ready and alive are the same thing"
   labels:
     app.kubernetes.io/name: sample-load
 spec:

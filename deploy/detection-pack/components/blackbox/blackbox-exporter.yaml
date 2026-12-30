@@ -16,6 +16,9 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: blackbox-exporter
+  annotations:
+    ignore-check.sre-kit/single-replica: "single-node kind lab: one replica is enough and keeps it small"
+    ignore-check.sre-kit/liveness-same-as-readiness: "stateless exporter with no dependencies: ready and alive are the same thing"
   labels:
     app.kubernetes.io/name: blackbox-exporter
 spec:

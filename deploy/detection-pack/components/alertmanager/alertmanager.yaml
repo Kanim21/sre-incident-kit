@@ -25,6 +25,8 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: alertmanager
+  annotations:
+    ignore-check.sre-kit/single-replica: "single-node kind lab: one replica is enough and keeps it small"
   labels:
     app.kubernetes.io/name: alertmanager
 spec:

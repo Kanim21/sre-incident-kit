@@ -2,6 +2,10 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: node-exporter
+  annotations:
+    ignore-check.sre-kit/host-namespace: "node-exporter reads the node's processes (hostPID), as upstream deploys it"
+    ignore-check.sre-kit/host-path: "node-exporter reads the node's /proc, /sys and / read-only, as upstream deploys it"
+    ignore-check.sre-kit/liveness-same-as-readiness: "stateless exporter with no dependencies: ready and alive are the same thing"
   labels:
     app.kubernetes.io/name: node-exporter
 spec:

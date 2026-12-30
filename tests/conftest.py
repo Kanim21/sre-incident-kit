@@ -20,3 +20,9 @@ def _no_llm(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 def demo_alert() -> dict:
     return json.loads((FIXTURES / "demo_alert.json").read_text())
+
+
+@pytest.fixture(autouse=True)
+def _no_scan_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevention scans use only the built-in checks unless a test opts in with fake tools."""
+    monkeypatch.setenv("SRE_KIT_SCAN_TOOLS", "off")

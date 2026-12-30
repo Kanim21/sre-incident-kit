@@ -29,6 +29,10 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: fluent-bit
+  annotations:
+    ignore-check.sre-kit/host-path: "Fluent Bit tails the node's /var/log, mounted read-only"
+    ignore-check.sre-kit/run-as-root: "the fluent/fluent-bit image runs as root; capabilities are dropped to DAC_READ_SEARCH and the root filesystem is read-only"
+    ignore-check.sre-kit/dangerous-capability: "DAC_READ_SEARCH lets it read root-owned log files; nothing else is added"
   labels:
     app.kubernetes.io/name: fluent-bit
 spec:

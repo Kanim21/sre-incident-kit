@@ -12,6 +12,12 @@ spec:
     metadata:
       labels: { app: catalog }
     spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 10001 }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: catalog } }
       containers:
         - name: catalog
           image: registry.example.internal/shop/catalog:v1.8.2
@@ -27,6 +33,17 @@ spec:
           livenessProbe:
             httpGet: { path: /healthz, port: 8080 }
             timeoutSeconds: 2
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: catalog
+  namespace: shop
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app: catalog }
 ---
 apiVersion: networking.k8s.io/v1
 kind: Ingress
