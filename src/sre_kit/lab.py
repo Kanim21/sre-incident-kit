@@ -466,10 +466,9 @@ def webhook_token_from_env() -> str | None:
 
 #: the phrase a person types to confirm the cluster may be changed and thrown away
 DISPOSABLE_PHRASE = "disposable cluster"
-#: namespaces a fresh practice cluster has (Killercoda and kind add local-path-storage;
-#: the Cilium network plugin adds cilium-secrets); with the lab's own, nothing else may exist
-DEFAULT_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease", "local-path-storage",
-                                "cilium-secrets"})
+#: namespaces a fresh practice cluster has (Killercoda and kind add local-path-storage);
+#: with the lab's own, nothing else may exist
+DEFAULT_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease", "local-path-storage"})
 #: present on a real Killercoda Kubernetes playground (seen 2026-12-31): Cilium's namespace and
 #: one the playground image adds. Allowed only with --profile killercoda inside Killercoda.
 KILLERCODA_HOST_FILE = "/etc/killercoda/host"

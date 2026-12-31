@@ -98,7 +98,7 @@ def test_disposable_cluster_rules(tmp_path):
     three = {**ok, ("kubectl", "--context", "kc", "get", "nodes", "-o", "name"): Result(0, "node/a node/b node/c")}
     assert not check("iximiuz", probe(tmp_path, three), context="kc").fits
     kc_ns = {**ok, ("kubectl", "--context", "kc", "get", "namespaces"):
-             Result(0, "default kube-system kube-public kube-node-lease local-path-storage cilium-secrets")}
+             Result(0, "default kube-system kube-public kube-node-lease local-path-storage")}
     assert check("killercoda", probe(tmp_path, kc_ns), context="kc").fits  # a real Killercoda cluster
     other = {**ok, ("kubectl", "--context", "kc", "get", "namespaces"): Result(0, "default prod")}
     rep = check("kodekloud", probe(tmp_path, other), context="kc")
@@ -553,3 +553,17 @@ def test_check_allows_killercodas_own_namespaces_only_inside_killercoda(tmp_path
     ns_row = next(r for r in outside.rows if r.what == "Namespaces")
     assert not outside.fits and "cilium-secrets, ckatbs extra" in ns_row.have
     assert not check("kodekloud", probe(tmp_path, ok, files=("/etc/killercoda/host",)), context="kc").fits
+
+
+@pytest.mark.parametrize("ns", ["cilium-secrets", "ckatbs"])
+def test_each_killercoda_namespace_alone_is_refused_outside_killercoda(tmp_path, ns):
+    names = f"default kube-system kube-public kube-node-lease local-path-storage {ns}"
+    outside = dict(context="kc", phrase="disposable cluster", killercoda_host_file=str(tmp_path / "missing"))
+    with pytest.raises(LabRefused, match=rf"namespaces beyond the defaults and sre-kit-lab: {ns}$"):
+        dl(tmp_path, KcRunner(namespaces=names), **outside).guard()
+    ok = {("kubectl", "--context", "kc", "get", "nodes", "-o", "name"): Result(0, "node/a"),
+          ("kubectl", "--context", "kc", "get", "namespaces"): Result(0, names),
+          ("kubectl", "--context", "kc", "get", "nodes", "-o", "jsonpath={.items[*].status.allocatable.memory}"):
+              Result(0, "4Gi")}
+    rep = check("killercoda", probe(tmp_path, ok), context="kc")
+    assert not rep.fits and next(r for r in rep.rows if r.what == "Namespaces").have == f"{ns} extra"
