@@ -1,0 +1,11 @@
+# The smaller OpenTelemetry Demo profile (`sre-kit practice up otel-demo --profile small`).
+# Turns off the components the kit's checks don't use: Grafana, and the two Kafka consumers
+# (accounting, fraud-detection). Kafka itself stays, because checkout writes to it.
+# Each component has components.<name>.enabled in the chart (see DECISIONS.md).
+components:
+  accounting:
+    enabled: false
+  fraud-detection:
+    enabled: false
+grafana:
+  enabled: false

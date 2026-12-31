@@ -439,15 +439,229 @@ def _wait(lab: Lab, tiles: Tiles, signal: str, done: Callable[[str], bool], time
         lab.sleep(poll)
 
 
-def lab_runtime(state: Path | None) -> Any:
+def lab_runtime(state: Path | None, profile: str = "kind") -> Any:
     """The kit runtime on the lab config, refusing a config whose Prometheus is not on this machine."""
     from sre_kit.runtime import Runtime
 
-    rt = Runtime.open(state=state, config_path=lab_config_path())
+    rt = Runtime.open(state=state, config_path=lab_config_path() if profile == "kind" else profile_config_path(profile))
     if not rt.prometheus_url or not is_loopback_url(rt.prometheus_url):
         raise LabRefused(f"the lab config's Prometheus {rt.prometheus_url!r} is not on this machine")
     return rt
 
 
+def lab_environment(lab: Lab) -> str:
+    """Where a proof was made: the kind lab, or ``<profile>:<context>`` for a disposable cluster."""
+    if isinstance(lab, DisposableLab):
+        return f"{lab.profile}:{lab.context}"
+    return ENVIRONMENT
+
+
 def webhook_token_from_env() -> str | None:
     return os.environ.get("SRE_KIT_WEBHOOK_TOKEN") or None
+
+
+# ---------------------------------------------------------------------------
+# lab up --profile killercoda: the small lab on an existing disposable cluster
+# ---------------------------------------------------------------------------
+
+#: the phrase a person types to confirm the cluster may be changed and thrown away
+DISPOSABLE_PHRASE = "disposable cluster"
+#: namespaces a fresh kubeadm cluster has; with the lab's own, nothing else may exist
+DEFAULT_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease"})
+MAX_NODES = 2
+#: the profile must stay under this, both in its limits and in measured use
+PROFILE_MEMORY_BYTES = 2 * 1024**3
+#: setup must finish within this many seconds
+PROFILE_SETUP_SECONDS = 300
+SAMPLE_APP_CONFIGMAP = "sre-kit-sample-app"
+PROFILES = ("kind", "killercoda")
+
+
+def parse_quantity(value: str) -> int:
+    """Kubernetes memory quantity (``128Mi``, ``1Gi``, ``500M``, ``1048576``) in bytes."""
+    units = {"Ki": 1024, "Mi": 1024**2, "Gi": 1024**3, "Ti": 1024**4, "k": 1000, "M": 1000**2, "G": 1000**3,
+             "T": 1000**4}
+    v = str(value).strip()
+    for suffix in sorted(units, key=len, reverse=True):
+        if v.endswith(suffix):
+            return int(float(v[: -len(suffix)]) * units[suffix])
+    return int(float(v))
+
+
+def manifest_memory_limits(docs: Sequence[dict[str, Any]]) -> dict[str, int]:
+    """``{"<Kind>/<name>/<container>": limit bytes}`` for every container with a memory limit.
+
+    Deployments count once per replica; a DaemonSet counts once per node (the caller
+    multiplies). Containers without a limit are listed with 0, so they are visible.
+    """
+    out: dict[str, int] = {}
+    for d in docs:
+        if not isinstance(d, dict) or d.get("kind") not in ("Deployment", "StatefulSet", "DaemonSet"):
+            continue
+        spec = (d.get("spec") or {})
+        replicas = int(spec.get("replicas", 1) or 1) if d["kind"] != "DaemonSet" else 1
+        pod = ((spec.get("template") or {}).get("spec") or {})
+        for c in pod.get("containers") or []:
+            lim = ((c.get("resources") or {}).get("limits") or {}).get("memory")
+            out[f"{d['kind']}/{d['metadata']['name']}/{c.get('name')}"] = (parse_quantity(lim) if lim else 0) * replicas
+    return out
+
+
+@dataclass
+class ProfileReport:
+    """What ``lab up --profile killercoda`` measured."""
+
+    seconds: float
+    limits_bytes: int
+    used_bytes: int | None
+    used_reason: str = ""
+    within_time: bool = True
+    within_memory: bool = True
+
+
+@dataclass
+class DisposableLab(Lab):
+    """The small lab on a cluster the kit did not create: the only exception to kind-sre-kit-lab.
+
+    Every command first checks, through the context the person named with ``--context``:
+
+    * the typed phrase is exactly ``disposable cluster``;
+    * the cluster has one or two nodes;
+    * it has no namespaces beyond the defaults and ``sre-kit-lab``.
+
+    Otherwise it stops before changing anything. It never uses the current context: kubectl
+    always gets ``--context``. It installs into namespace sre-kit-lab only (plus the
+    cluster-wide read-only RBAC that kube-state-metrics needs), and ``down`` deletes exactly that.
+    """
+
+    profile: str = "killercoda"
+    phrase: str | None = None
+
+    @property
+    def overlay(self) -> Path:
+        return self.pack / "overlays" / self.profile
+
+    def kubectl(self, *args: str, stdin: str | None = None, check: bool = True, quiet: bool = False,
+                namespaced: bool = True) -> Result:
+        if not self.context:
+            raise LabRefused("name the cluster's context with --context (the current context is never used)")
+        argv = ["kubectl", "--context", self.context]
+        if namespaced:
+            argv += ["-n", NAMESPACE]
+        return self.run([*argv, *args], stdin=stdin, check=check, quiet=quiet)
+
+    def _check_context_option(self) -> None:
+        if not self.context:
+            raise LabRefused("name the cluster's context with --context (the current context is never used)")
+        if self.context == CONTEXT:
+            raise LabRefused(f"{CONTEXT!r} is the kind lab: use `sre-kit lab up` without --profile")
+
+    def guard(self) -> str:
+        """Refuse unless the phrase was typed and the cluster is small and empty; return the context."""
+        self._check_context_option()
+        if (self.phrase or "").strip() != DISPOSABLE_PHRASE:
+            raise LabRefused(f"type the phrase {DISPOSABLE_PHRASE!r} to confirm this cluster may be changed "
+                             "and thrown away")
+        nodes = self.kubectl("get", "nodes", "-o", "name", quiet=True, namespaced=False).stdout.split()
+        if not nodes:
+            raise LabRefused(f"context {self.context!r} lists no nodes")
+        if len(nodes) > MAX_NODES:
+            raise LabRefused(f"refusing {self.context!r}: it has {len(nodes)} nodes; this profile allows at most "
+                             f"{MAX_NODES}")
+        names = self.kubectl("get", "namespaces", "-o", "jsonpath={.items[*].metadata.name}", quiet=True,
+                             namespaced=False).stdout.split()
+        extra = sorted(set(names) - DEFAULT_NAMESPACES - {NAMESPACE})
+        if extra:
+            raise LabRefused(f"refusing {self.context!r}: it has namespaces beyond the defaults and {NAMESPACE}: "
+                             f"{', '.join(extra)}")
+        return self.context
+
+    def rendered(self) -> list[dict[str, Any]]:
+        """The overlay as kubectl would apply it (rendered locally, nothing is sent)."""
+        r = self.run(["kubectl", "kustomize", str(self.overlay)], quiet=True)
+        return [d for d in yaml.safe_load_all(r.stdout) if d]
+
+    def app_configmap(self) -> dict[str, Any]:
+        app = (self.pack / "sample-service" / "app.py").read_text()
+        return {"apiVersion": "v1", "kind": "ConfigMap",
+                "metadata": {"name": SAMPLE_APP_CONFIGMAP, "namespace": NAMESPACE,
+                             "labels": {"app.kubernetes.io/part-of": "sre-kit-lab"}},
+                "data": {"app.py": app}}
+
+    def apply(self) -> None:
+        """Apply the profile's overlay and the sample's code; this also undoes every ``lab break``."""
+        self.kubectl("apply", "-k", str(self.overlay), namespaced=False)
+        self.kubectl("apply", "-f", "-", stdin=json.dumps(self.app_configmap()))
+
+    def up(self, *, webhook_token: str | None = None) -> ProfileReport:  # type: ignore[override]
+        start = self.clock()
+        self.preflight("kubectl")
+        self.guard()
+        docs = self.rendered()
+        limits = manifest_memory_limits(docs)
+        missing = [k for k, v in limits.items() if v == 0]
+        total = sum(limits.values())
+        if missing:
+            raise LabError(f"every container needs a memory limit to keep the profile under 2 GiB: {missing}")
+        if total > PROFILE_MEMORY_BYTES:
+            raise LabError(f"the profile's memory limits add up to {total / 1024**2:.0f} MiB, over the 2048 MiB cap")
+        self.say(f"memory limits add up to {total / 1024**2:.0f} MiB (cap 2048 MiB)")
+        # the namespace first, so the ConfigMap has somewhere to go
+        self.kubectl("apply", "-f", str(self.overlay / "namespace.yaml"), namespaced=False)
+        self.apply()
+        self.kubectl("apply", "-f", "-", stdin=json.dumps(self.host_service()))
+        if webhook_token:
+            self.kubectl("apply", "-f", "-", stdin=json.dumps(secret_manifest(webhook_token)))
+        else:
+            self.say(f"$SRE_KIT_WEBHOOK_TOKEN is not set: Alertmanager runs without the {WEBHOOK_SECRET} Secret")
+        left = max(30, int(PROFILE_SETUP_SECONDS - (self.clock() - start)))
+        self.kubectl("wait", "--for=condition=Available", "deployment", "--all", f"--timeout={left}s")
+        seconds = self.clock() - start
+        used, why = self.measure_memory()
+        rep = ProfileReport(seconds=round(seconds, 1), limits_bytes=total, used_bytes=used, used_reason=why,
+                            within_time=seconds <= PROFILE_SETUP_SECONDS,
+                            within_memory=used is None or used <= PROFILE_MEMORY_BYTES)
+        return rep
+
+    def host_service(self) -> dict[str, Any]:
+        """A selector-less Service ``sre-kit-host`` pointing at the first node's InternalIP:8080 (`sre-kit serve`)."""
+        ip = self.kubectl("get", "nodes", "-o",
+                          'jsonpath={.items[0].status.addresses[?(@.type=="InternalIP")].address}',
+                          quiet=True, namespaced=False).stdout.strip().split()
+        if not ip:
+            raise LabError("couldn't read the node's InternalIP for Alertmanager's webhook")
+        meta = {"name": "sre-kit-host", "namespace": NAMESPACE, "labels": {"app.kubernetes.io/part-of": "sre-kit-lab"}}
+        return {"apiVersion": "v1", "kind": "List", "items": [
+            {"apiVersion": "v1", "kind": "Service", "metadata": meta,
+             "spec": {"ports": [{"name": "http", "port": 8080, "targetPort": 8080}]}},
+            {"apiVersion": "v1", "kind": "Endpoints", "metadata": meta,
+             "subsets": [{"addresses": [{"ip": ip[0]}], "ports": [{"name": "http", "port": 8080}]}]}]}
+
+    def measure_memory(self) -> tuple[int | None, str]:
+        """Working-set bytes of every pod in sre-kit-lab, from each node's kubelet summary (read-only)."""
+        nodes = [n.split("/", 1)[-1] for n in
+                 self.kubectl("get", "nodes", "-o", "name", quiet=True, namespaced=False).stdout.split()]
+        total = 0
+        for node in nodes:
+            r = self.kubectl("get", "--raw", f"/api/v1/nodes/{node}/proxy/stats/summary", quiet=True,
+                             namespaced=False, check=False)
+            if r.returncode != 0:
+                return None, f"couldn't read the kubelet summary of {node}: {(r.stderr or r.stdout).strip()[:200]}"
+            try:
+                pods = json.loads(r.stdout).get("pods") or []
+                total += sum(int((p.get("memory") or {}).get("workingSetBytes") or 0) for p in pods
+                             if (p.get("podRef") or {}).get("namespace") == NAMESPACE)
+            except (ValueError, TypeError, AttributeError) as e:
+                return None, f"couldn't parse the kubelet summary of {node}: {e}"
+        return total, f"working set of the pods in {NAMESPACE} on {len(nodes)} node(s)"
+
+    def down(self) -> None:
+        self.guard()
+        self.kubectl("delete", "-k", str(self.overlay), "--ignore-not-found", "--wait=false", namespaced=False)
+        self.kubectl("delete", "configmap", SAMPLE_APP_CONFIGMAP, "--ignore-not-found", check=False)
+        self.kubectl("delete", "service,endpoints", "sre-kit-host", "--ignore-not-found", check=False)
+
+
+def profile_config_path(profile: str) -> Path:
+    """The kit config for a lab profile."""
+    return pack_dir() / "lab" / ("sre-kit-lab.yaml" if profile == "kind" else f"sre-kit-{profile}.yaml")

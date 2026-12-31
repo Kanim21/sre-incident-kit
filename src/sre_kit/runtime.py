@@ -92,13 +92,19 @@ class Runtime:
         if not self.prometheus_url:
             return UnconfiguredMetrics()
         return PrometheusMetricsSource(self.prometheus_url, token=self.config.prometheus.token(),
-                                       timeout=self.config.prometheus.timeout_seconds)
+                                       timeout=self.config.prometheus.timeout_seconds,
+                                       queries=self.config.prometheus.triage_queries or None)
 
     def logs(self) -> LogsBackend | None:
         """Loki, when configured (demo: none)."""
         if self.demo or not self.config.loki.url:
             return None
         e = self.config.loki
+        if e.api == "opensearch":
+            from sre_kit.adapters.otel import OpenSearchLogs
+
+            return OpenSearchLogs(e.url, index=e.index, service_field=e.service_field, token=e.token(),
+                                  token_env=e.token_env, timeout=e.timeout_seconds)
         return LokiLogs(e.url, token=e.token(), token_env=e.token_env, timeout=e.timeout_seconds)
 
     def traces(self) -> TracesBackend | None:
@@ -106,6 +112,11 @@ class Runtime:
         if self.demo or not self.config.tempo.url:
             return None
         e = self.config.tempo
+        if e.api == "jaeger":
+            from sre_kit.adapters.otel import JaegerTraces
+
+            return JaegerTraces(e.url, token=e.token(), token_env=e.token_env, timeout=e.timeout_seconds,
+                                trace_url=e.trace_url)
         return TempoTraces(e.url, token=e.token(), token_env=e.token_env, timeout=e.timeout_seconds,
                            trace_url=e.trace_url)
 

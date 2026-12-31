@@ -1,0 +1,257 @@
+# sre-kit config for the OpenTelemetry Demo 3.2.0 (Helm chart opentelemetry-demo 0.43.1),
+# installed by `sre-kit practice up otel-demo` into the kit's own kind cluster, namespace otel-demo.
+#
+# The demo pushes metrics to its own Prometheus over OTLP; request metrics come from the
+# Collector's spanmetrics connector (traces_span_metrics_*). These overrides map them to:
+#   Errors   - error spans / all server spans (multi-window burn rates and the 5m ratio)
+#   Latency  - p95 and p99 from the duration histogram (milliseconds, divided by 1000)
+#   Traffic  - server-span rate vs the previous hour, and absent()
+#   Telemetry- "no span metrics for this service" and the age of the newest sample
+#   Logs and traces - OpenSearch logs and Jaeger traces, through read-only adapters
+# Not supported here, so shown as Unknown or Not configured with the reason: Saturation (the
+# demo's Prometheus has no cAdvisor or kube-state-metrics), Canary (no canary track), Probes
+# (no blackbox exporter) and Control plane (no Argo CD). The latency burn-rate checks are
+# turned off: they need a bucket at the SLO threshold and the connector's buckets aren't
+# documented (see DECISIONS.md).
+#
+# The ports are kubectl port-forwards that `sre-kit practice run otel-demo` starts on
+# 127.0.0.1 and stops when it finishes.
+prometheus:
+  url: http://127.0.0.1:39091
+  # Triage's request rate from server spans; its 401/403, 502/503 and canary series have no
+  # span equivalent and stay Unknown (see DECISIONS.md)
+  triage_queries:
+    rps: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1m]))'
+loki:
+  url: http://127.0.0.1:39200
+  api: opensearch
+  index: otel-logs-*
+  service_field: resource.service.name
+tempo:
+  url: http://127.0.0.1:38080/jaeger/ui
+  api: jaeger
+llm:
+  enabled: false
+signals:
+  disabled: [latency.burn_1h_5m, latency.burn_6h_30m, latency.burn_3d_6h]
+services:
+  frontend:
+    namespace: otel-demo
+    selector: 'service_name="frontend"'
+    log_selector: '${service}'
+    trace_service: frontend
+    deployments: [frontend]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  checkout:
+    namespace: otel-demo
+    selector: 'service_name="checkout"'
+    log_selector: '${service}'
+    trace_service: checkout
+    deployments: [checkout]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  payment:
+    namespace: otel-demo
+    selector: 'service_name="payment"'
+    log_selector: '${service}'
+    trace_service: payment
+    deployments: [payment]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  cart:
+    namespace: otel-demo
+    selector: 'service_name="cart"'
+    log_selector: '${service}'
+    trace_service: cart
+    deployments: [cart]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  ad:
+    namespace: otel-demo
+    selector: 'service_name="ad"'
+    log_selector: '${service}'
+    trace_service: ad
+    deployments: [ad]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  email:
+    namespace: otel-demo
+    selector: 'service_name="email"'
+    log_selector: '${service}'
+    trace_service: email
+    deployments: [email]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  recommendation:
+    namespace: otel-demo
+    selector: 'service_name="recommendation"'
+    log_selector: '${service}'
+    trace_service: recommendation
+    deployments: [recommendation]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  shipping:
+    namespace: otel-demo
+    selector: 'service_name="shipping"'
+    log_selector: '${service}'
+    trace_service: shipping
+    deployments: [shipping]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  product-catalog:
+    namespace: otel-demo
+    selector: 'service_name="product-catalog"'
+    log_selector: '${service}'
+    trace_service: product-catalog
+    deployments: [product-catalog]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  currency:
+    namespace: otel-demo
+    selector: 'service_name="currency"'
+    log_selector: '${service}'
+    trace_service: currency
+    deployments: [currency]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'
+  quote:
+    namespace: otel-demo
+    selector: 'service_name="quote"'
+    log_selector: '${service}'
+    trace_service: quote
+    deployments: [quote]
+    queries:
+      errors.burn_1h_5m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[1h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h]))) / ${budget_errors}'
+      errors.burn_1h_5m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / ${budget_errors}'
+      errors.burn_6h_30m.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.burn_6h_30m.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[30m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[30m]))) / ${budget_errors}'
+      errors.burn_3d_6h.long: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[3d])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[3d]))) / ${budget_errors}'
+      errors.burn_3d_6h.short: '((sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[6h])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[6h]))) / ${budget_errors}'
+      errors.http_5xx: '(sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER",status_code="STATUS_CODE_ERROR"}[5m])) or 0 * sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))'
+      latency.p95: 'histogram_quantile(0.95, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      latency.p99: 'histogram_quantile(0.99, sum by (le) (rate(traces_span_metrics_duration_milliseconds_bucket{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m]))) / 1000'
+      traffic.drop: 'sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[5m])) / sum(rate(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}[1h] offset 5m))'
+      traffic.absent: 'absent(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.scrape_down: '0 * count(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"})'
+      telemetry.stale: 'time() - max(timestamp(traces_span_metrics_calls_total{service_name="${service}",span_kind="SPAN_KIND_SERVER"}))'

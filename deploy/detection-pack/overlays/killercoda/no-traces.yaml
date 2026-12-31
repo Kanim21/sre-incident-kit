@@ -1,0 +1,26 @@
+# No Tempo in this profile: the sample sends no spans (an empty endpoint turns sending off).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-stable
+spec:
+  template:
+    spec:
+      containers:
+        - name: sample
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: ""
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: sample-canary
+spec:
+  template:
+    spec:
+      containers:
+        - name: sample
+          env:
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: ""

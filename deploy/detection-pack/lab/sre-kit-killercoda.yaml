@@ -1,0 +1,19 @@
+# sre-kit config for the small lab (`sre-kit lab up --profile killercoda`), with the kit
+# running on the same machine as the cluster's node. Prometheus is on NodePort 30090.
+# There is no Loki, Tempo, blackbox exporter, cadvisor, Argo CD or LLM in this profile, so
+# those tiles show "Not connected" (or Unknown with the reason), which is the truth.
+prometheus:
+  url: http://127.0.0.1:30090
+llm:
+  enabled: false
+verification:
+  alertmanager:
+    url: http://127.0.0.1:30093
+services:
+  sample:
+    namespace: sre-kit-lab
+    selector: 'service="sample"'
+    canary: true
+    deployments: [sample-stable, sample-canary]
+    queries:
+      saturation.pool: 'max(db_pool_in_use{service="sample"} / db_pool_max{service="sample"})'

@@ -308,7 +308,7 @@ doesn't count.
 
 ### 6 Verification
 
-Nine tiles. Every result says where it came from: **Replay** (synthetic or recorded data run
+Ten tiles. Every result says where it came from: **Replay** (synthetic or recorded data run
 through the kit's own code) or **Live lab** (the `sre-kit-lab` kind cluster). A replay pass
 proves the tool's logic, not that a real system would survive.
 
@@ -322,6 +322,7 @@ proves the tool's logic, not that a real system would survive.
 | Alert path | Sends one alert labeled `sre_kit_test=<id>` through your Alertmanager, waits for it to become an incident, then resolves the alert. The incident is never closed for you | Live system (simulated in demo) |
 | Past incidents | Saves a triaged incident (alert, changes, metrics) as a scenario with the change you say really caused it, replays it, and links its postmortem | Replay (recorded incident) |
 | Drills | Timed practice for one person: the alert, the changes in time order (as change-1, change-2...) and the metrics, never the answer. Record the diagnosis, then see the score: cause 50, failure class 30, time 20 (full under 10 minutes, half under 20) | Practice |
+| Practice targets | `sre-kit practice run` results grouped by target (lab, otel-demo, chaos-mesh, killercoda, ...): version, fault, blind or not, time to detect, what Triage said, the true cause, recovered, pass or **miss**, and better or worse than the previous run of the same fault | Practice |
 | Scorecard | Pass, fail and time per run against the case's previous run of the same kind. A regression is a case that passed and now fails, or is 1.5x and at least 1 s slower | Both, labelled |
 
 ```bash
@@ -463,6 +464,96 @@ sre-kit lab down
 
 The lab commands use a kubeconfig of their own under the state directory, so your own
 kubeconfig and current context are never touched.
+
+## Practice on other platforms
+
+One command tries the kit on ten targets. Results show up in tool 6, Verification, under
+**Practice targets**, grouped by target, with misses shown as clearly as passes.
+
+```bash
+sre-kit practice list               # the targets, where each runs, which tools it supports
+sre-kit practice check otel-demo    # read-only: memory, disk, access and software vs. need
+sre-kit practice up otel-demo       # only if check says it fits
+sre-kit practice run otel-demo --all            # every fault, with and without a change record
+sre-kit practice run chaos-mesh --blind         # random fault, revealed after Triage answers
+sre-kit practice down otel-demo
+```
+
+| Target | Where | Tools |
+|---|---|---|
+| `lab` | kind on this Mac | All |
+| `otel-demo` | kind (6 GB of Docker memory; `--small` needs 4 GB) | 1, 2, 4, 6 |
+| `chaos-mesh` | kind | 1, 2, 3, 6 |
+| `killercoda` | Browser, 1-node 4 GB Kubernetes | 1, 2, 3, 5, 6 |
+| `iximiuz` | Browser (its 3-node playgrounds are refused) | 1, 2, 3, 5, 6 |
+| `linux-vm` | A VM over your SSH setup | 2, by host check |
+| `sadservers` | Browser, pasted host check | 2 |
+| `kodekloud` | Browser | Small lab if its cluster passes, else host check |
+| `aiopslab` | Its own kind cluster | 1, 2, 3 (detection and localization tasks) |
+| `itbench` | — | Impractical: see `sre-kit practice check itbench` |
+
+`up`, `run` and `down` change only clusters the kit created (`sre-kit-lab`,
+`sre-kit-aiopslab`) or a cluster you name with `--context` and confirm by typing
+`disposable cluster`. That cluster may have at most two nodes and no namespaces besides the
+defaults and the kit's own. Chaos Mesh experiments last at most 5 minutes and are deleted
+even if the run is interrupted.
+
+### Killercoda
+
+Inside a Killercoda Kubernetes terminal:
+
+```bash
+kubectl config current-context        # the name to pass below
+sre-kit lab up --profile killercoda --context <that context>
+export SRE_KIT_DASHBOARD_TOKEN=...   # required: Killercoda's port URLs have no password
+sre-kit ui --allow-host abc123-8000.spca.r.killercoda.com
+sre-kit export --out kit.json        # sessions end after an hour; import it on your Mac
+```
+
+On your Mac: `sre-kit import kit.json`. Import never overwrites existing data, and it
+refuses a file it has already imported.
+
+The small lab runs the sample service, Prometheus, kube-state-metrics and Alertmanager in
+under 2 GB. Logs, traces and the LLM show "Not connected". `--allow-host` takes one exact
+host name. Wildcards are refused.
+
+[killercoda/](killercoda/README.md) holds three original scenarios in Killercoda's format:
+a bad deploy, slow responses that still return 200, and a traffic blackhole.
+
+### Single Linux hosts (linux-vm, SadServers)
+
+```bash
+sre-kit host-check --print-script        # a short read-only sh script to paste; prints JSON
+sre-kit host-check --import out.json     # what looks abnormal, and the next command to run
+sre-kit host-check --ssh myvm            # the same over your SSH setup (BatchMode)
+sre-kit practice run linux-vm --host myvm --fault full-disk   # also no-inodes, failed-service,
+                                                              # port-conflict, runaway-process
+```
+
+Triage has a paste box for the same JSON. It lists what looks abnormal and the next command
+to run. It never claims a cause or a fix.
+
+The VM faults need passwordless sudo, and each has an undo step that always runs.
+
+For SadServers, record your own verdict:
+
+```bash
+sre-kit practice run sadservers --import out.json --scenario NAME --found
+```
+
+Use `--missed` instead of `--found` if Triage didn't find it. The kit never stores
+SadServers solutions.
+
+### AIOpsLab
+
+```bash
+sre-kit practice up aiopslab --aiopslab-dir ~/AIOpsLab
+sre-kit practice run aiopslab --aiopslab-dir ~/AIOpsLab --kit-config my.yaml --problem <id>
+```
+
+`up` creates the kind cluster `sre-kit-aiopslab` with its own kubeconfig. AIOpsLab must be
+at the pinned commit (576c3f0). Scores are AIOpsLab's own, reported with the version, the
+tasks tried, and the tasks skipped with the reason.
 
 ## Tests
 

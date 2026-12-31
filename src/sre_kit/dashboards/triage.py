@@ -337,6 +337,10 @@ class AlertBody(ActorBody):
     alert: dict[str, Any]
 
 
+class HostCheckBody(ActorBody):
+    text: str = Field(max_length=512 * 1024)
+
+
 class ServiceBody(ActorBody):
     service: str = Field(max_length=63)
     at: str = Field(max_length=40)
@@ -466,6 +470,20 @@ def routes(ctx: ToolContext) -> APIRouter:
             raise HTTPException(422, str(exc)) from None
         _runner(ctx).start(rec.id, _actor(body))
         return {"incident": actions.incident_view(rec)}
+
+    @r.post("/hostcheck")
+    def host_check(body: HostCheckBody) -> dict[str, Any]:
+        """The pasted host-check JSON: what looks abnormal and the next read-only command. Nothing is saved."""
+        from sre_kit.practice import hostcheck as hc
+
+        try:
+            report = hc.parse(body.text)
+        except hc.HostCheckError as exc:
+            raise HTTPException(422, str(exc)) from None
+        findings = hc.analyze(report)
+        rt.store.audit("triage.host_check", "ok", actor=_actor(body), findings=len(findings))
+        return {"host": report.host, "time": report.time, "kernel": report.kernel,
+                "findings": [f.__dict__ for f in findings], "unknowns": hc.unknowns(report)}
 
     return r
 

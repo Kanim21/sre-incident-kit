@@ -366,3 +366,45 @@ def test_cli_starts_from_a_service_and_rules_out(tmp_path: Path, env: None) -> N
     r = run.invoke(cli, ["triage", *args, "--incident", iid, "--service", "checkout"])
     assert r.exit_code != 0
 
+
+
+# --- Phase 11: a pasted host check -------------------------------------------------------------------
+
+def _hc(**over: object) -> str:
+    from sre_kit.practice import hostcheck as hc
+    d = {"kind": hc.KIND, "host": ["<img src=x onerror=alert(1)>"], "disk": ["/dev/sda1 100 99 1 99% /"],
+         "failed_services": ["nginx.service loaded failed failed"], **over}
+    return json.dumps(d)
+
+
+def test_host_check_paste_shows_what_looks_abnormal_and_never_a_cause(ui: Session) -> None:
+    r = ui.post("/api/hostcheck", {"text": _hc()})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [f["what"] for f in body["findings"]] == ["Disk space", "Failed service"]
+    assert all(f["next_command"] for f in body["findings"])
+    assert "cause" not in json.dumps(body).lower() and "fix" not in json.dumps(body).lower()
+    assert body["host"] == "<img src=x onerror=alert(1)>"  # data; the page sets it with textContent
+    assert any("memory" in u for u in body["unknowns"])
+    assert r.headers["content-type"].startswith("application/json")
+
+
+def test_host_check_paste_needs_csrf_and_rejects_junk(ui: Session) -> None:
+    assert ui.c.post("/api/hostcheck", json={"text": _hc()}, headers={"Origin": BASE}).status_code == 403
+    assert ui.post("/api/hostcheck", {"text": "not a host check"}).status_code == 422
+    assert ui.post("/api/hostcheck", {"text": "x" * (600 * 1024)}).status_code in (413, 422)
+
+
+def test_host_check_paste_saves_nothing_but_an_audit_line(ui: Session, rt: Runtime) -> None:
+    before = rt.store.query("SELECT COUNT(*) AS n FROM incidents")[0]["n"]
+    ui.post("/api/hostcheck", {"text": _hc()})
+    assert rt.store.query("SELECT COUNT(*) AS n FROM incidents")[0]["n"] == before
+    assert any(a.action == "triage.host_check" for a in rt.store.audit_entries())
+
+
+def test_triage_page_has_the_host_check_form(ui: Session) -> None:
+    page = ui.c.get("/").text
+    assert 'id="hostcheck-form"' in page and 'id="hostcheck-text"' in page
+    js = (Path(__file__).resolve().parents[1] / "src/sre_kit/web/triage/triage.js").read_text()
+    hc_part = js[js.index("hostcheck"):]
+    assert "innerHTML" not in hc_part

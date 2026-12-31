@@ -79,6 +79,15 @@
           </label>
           <button class="primary" type="submit">Open and triage</button>
         </form>
+        <form id="hostcheck-form" class="start-way" aria-labelledby="hostcheck-h">
+          <h3 id="hostcheck-h">From a host check</h3>
+          <p class="muted">For a single server with no Prometheus (SadServers, a VM). Paste the output of <code>sre-kit host-check --print-script</code>, run on that server. It shows what looks abnormal and the command to look next. It does not name the cause or a fix, and nothing is saved.</p>
+          <label>The script's JSON
+            <textarea id="hostcheck-text" name="text" rows="4" maxlength="524288" spellcheck="false" required></textarea>
+          </label>
+          <button class="primary" type="submit">Check it</button>
+          <div id="hostcheck-out" aria-live="polite"></div>
+        </form>
       </div>
     </details>
   </section>

@@ -1,6 +1,6 @@
 """Verification: would we really catch and fix it next time?
 
-Nine tiles:
+Ten tiles:
 
 * Logic replay, Must not blame, Tool failures, Past incidents: replays run in this process
   (background thread, one at a time) on recorded or synthetic inputs;
@@ -9,6 +9,7 @@ Nine tiles:
 * Alert path: one labeled test alert through the configured Alertmanager, after the
   typed confirmation ``send test alert`` (simulated in demo mode);
 * Drills: timed practice for a person; the answer stays hidden until it is scored;
+* Practice targets: ``sre-kit practice run`` results grouped by target, misses as plain as passes;
 * Scorecard: every run with pass, fail and time, compared with the previous run.
 
 Every row says whether it came from a replay or from the live lab, and a replay pass is
@@ -39,7 +40,7 @@ STATE_TEXT = {"ready": "Ready", "needs_attention": "Needs attention", "done": "D
               "not_connected": "Not connected"}
 TILES = [("replay", "Logic replay"), ("must-not-blame", "Must not blame"), ("tool-failures", "Tool failures"),
          ("live-detection", "Live detection"), ("recovery", "Recovery"), ("alert-path", "Alert path"),
-         ("past", "Past incidents"), ("drills", "Drills"), ("scorecard", "Scorecard")]
+         ("past", "Past incidents"), ("drills", "Drills"), ("practice", "Practice targets"), ("scorecard", "Scorecard")]
 REPLAY_TILES = ("replay", "must-not-blame", "tool-failures", "past")
 LAB_TILES = {"live-detection": ("sre-kit lab prove", "break each signal and time how long Detection takes to fire"),
              "recovery": ("sre-kit lab recover errors", "break a signal with a bad rollout, run Stage 3's rollback "
@@ -202,6 +203,55 @@ def _alert_tile(ctx: ToolContext, rows: list[dict[str, Any]], ar: vf.AlertPathRu
                  r["detail"], r["mode_text"])
 
 
+def practice_summary(store: Any) -> dict[str, Any]:
+    """Practice runs grouped by target, each compared with the previous run of the same fault there."""
+    from sre_kit.practice.targets import BUILD_ORDER, TARGETS
+
+    runs = list(reversed(store.practice_runs(1000)))  # oldest first, to compare with the previous one
+    prev: dict[tuple[str, str, Any], dict[str, Any]] = {}
+    rows: list[dict[str, Any]] = []
+    for r in runs:
+        k = (r["target"], r["fault"], r["with_change"])
+        p = prev.get(k)
+        change = None if p is None else ("better" if r["passed"] and not p["passed"] else
+                                         "worse" if p["passed"] and not r["passed"] else "same")
+        rows.append({"id": r["id"], "ts": r["ts"], "target": r["target"], "version": r["version"], "fault": r["fault"],
+                     "blind": r["blind"], "with_change": r["with_change"], "detected_after_s": r["detected_after_s"],
+                     "triage_said": r["triage_said"], "true_cause": r["true_cause"], "recovered": r["recovered"],
+                     "passed": r["passed"], "reasons": r["data"].get("reasons") or [], "vs_previous": change,
+                     "previous_version": p["version"] if p else None})
+        prev[k] = r
+    rows.reverse()
+    groups = []
+    for name in BUILD_ORDER:
+        t = TARGETS[name]
+        mine = [r for r in rows if r["target"] == name]
+        groups.append({"target": name, "where": t.where, "tools": t.tool_text(), "impractical": t.impractical,
+                       "runs": mine[:100], "passed": sum(r["passed"] for r in mine),
+                       "missed": sum(not r["passed"] for r in mine),
+                       "better": sum(r["vs_previous"] == "better" for r in mine),
+                       "worse": sum(r["vs_previous"] == "worse" for r in mine)})
+    return {"groups": groups, "total": len(rows)}
+
+
+def _practice_tile(ctx: ToolContext, summary: dict[str, Any]) -> dict[str, Any]:
+    src = "Practice targets (sre-kit practice run)"
+    if not summary["total"]:
+        if ctx.demo:
+            return _tile("practice", "not_connected", "Not run (demo)", "Demo mode never touches a cluster or host. "
+                         "Run `sre-kit practice list`, then `check` and `run` a target", src)
+        return _tile("practice", "ready", "No practice runs yet", "Run `sre-kit practice list`, then `check` and "
+                     "`run` a target", src)
+    tried = [g for g in summary["groups"] if g["runs"]]
+    passed = sum(g["passed"] for g in tried)
+    missed = sum(g["missed"] for g in tried)
+    worse = sum(g["worse"] for g in tried)
+    line = f"{_plural(len(tried), 'target')}: {passed} passed, {missed} missed"
+    reason = (f"{worse} got worse since the previous run of the same fault. " if worse else "") + \
+        "; ".join(f"{g['target']} {g['passed']}/{g['passed'] + g['missed']}" for g in tried)
+    return _tile("practice", "needs_attention" if missed or worse else "done", line, reason, src)
+
+
 def _drill_choices(store: Any) -> list[dict[str, str]]:
     """Scenario choices that don't give the answer away (no titles, no keys)."""
     return [{"value": str(i), "label": f"Scenario {i + 1} ({s.service})"}
@@ -270,6 +320,8 @@ def tiles(ctx: ToolContext, request: Request | None = None) -> dict[str, Any]:
     else:
         out.append(_tile("drills", "ready", "No drills yet", "A timed practice run: diagnose an incident with the "
                          "answer hidden, then see your score", "Practice"))
+    practice = practice_summary(store)
+    out.append(_practice_tile(ctx, practice))
     every = vf.latest_by_case({"runs": runs}, set(vf.SUITES) | set(vf.OTHER_CATEGORIES))
     regress = [r for r in every if r["regression"]]
     failing = [r for r in every if not r["passed"]]
@@ -281,7 +333,7 @@ def tiles(ctx: ToolContext, request: Request | None = None) -> dict[str, Any]:
                   else f"{len(failing)} failing now" if failing else "Every case passes at its latest run")
         out.append(_tile("scorecard", "needs_attention" if regress or failing else "done", line, reason))
     return {"tiles": out, "score": score, "runs": runs, "hidden": sorted(hidden), "saved": saved,
-            "open_drills": open_d, "done_drills": done_d, "latest": latest}
+            "open_drills": open_d, "done_drills": done_d, "latest": latest, "practice": practice}
 
 
 def state(ctx: ToolContext, request: Request) -> dict[str, Any]:
@@ -333,6 +385,7 @@ def state(ctx: ToolContext, request: Request) -> dict[str, Any]:
                        "error": ar.error, "timeout": rt.config.verification.alert_path_timeout_seconds,
                        "simulated": ctx.demo},
         "past": {"saved": saved, "candidates": candidates, "error": cand_err},
+        "practice": t["practice"],
         "drills": {"open": open_briefs, "done": done, "choices": _drill_choices(store),
                    "classes": vf.CLASS_VALUES, "full_s": vf.DRILL_TIME_FULL_S, "half_s": vf.DRILL_TIME_HALF_S},
     }

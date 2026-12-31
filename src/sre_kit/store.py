@@ -179,6 +179,21 @@ CREATE TABLE IF NOT EXISTS gameday_runs (
     duration_ms REAL NOT NULL,
     data        TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS practice_runs (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    ts              TEXT NOT NULL,
+    target          TEXT NOT NULL,
+    version         TEXT NOT NULL,
+    fault           TEXT NOT NULL,                  -- revealed only after Triage answered
+    blind           INTEGER NOT NULL,
+    with_change     INTEGER,                        -- NULL when the target has no change variant
+    detected_after_s REAL,                          -- NULL = not detected
+    triage_said     TEXT NOT NULL,
+    true_cause      TEXT NOT NULL,
+    recovered       INTEGER,                        -- NULL = not checked
+    passed          INTEGER NOT NULL,
+    data            TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS signal_readings (
     grp         TEXT NOT NULL,
     check_name  TEXT NOT NULL,
@@ -918,6 +933,31 @@ class IncidentStore:
                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                       (iso(utcnow()), batch, scenario, category, mode, int(passed), duration_ms,
                        json.dumps(data, default=str)))
+
+    def save_practice_run(self, *, target: str, version: str, fault: str, blind: bool, with_change: bool | None,
+                          detected_after_s: float | None, triage_said: str, true_cause: str,
+                          recovered: bool | None, passed: bool, data: dict[str, Any]) -> int:
+        """Record one practice run (append-only). Misses are kept exactly like passes."""
+        with self.tx() as c:
+            cur = c.execute(
+                "INSERT INTO practice_runs (ts, target, version, fault, blind, with_change, detected_after_s, "
+                "triage_said, true_cause, recovered, passed, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (iso(utcnow()), target, version, fault, int(blind), None if with_change is None else int(with_change),
+                 detected_after_s, triage_said, true_cause, None if recovered is None else int(recovered),
+                 int(passed), json.dumps(data, default=str)))
+            return int(cur.lastrowid or 0)
+
+    def practice_runs(self, limit: int = 500) -> list[dict[str, Any]]:
+        """Practice runs, newest first."""
+        out = []
+        for r in self.query("SELECT * FROM practice_runs ORDER BY id DESC LIMIT ?", (limit,)):
+            d = dict(r)
+            d["blind"], d["passed"] = bool(d["blind"]), bool(d["passed"])
+            for k in ("with_change", "recovered"):
+                d[k] = None if d[k] is None else bool(d[k])
+            d["data"] = json.loads(d["data"])
+            out.append(d)
+        return out
 
     def gameday_runs(self, limit: int = 200) -> list[dict[str, Any]]:
         """Recent scenario results, newest first."""

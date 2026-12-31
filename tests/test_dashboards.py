@@ -323,3 +323,48 @@ def test_standalone_session_and_menu(demo: Session) -> None:
             assert m["url"] is None  # never a link to a tool that does not exist
     assert [m["number"] for m in menu] == [1, 2, 3, 4, 5, 6, None]
     assert session["next"]["key"] == "triage" and session["next"]["built"] == ("triage" in APPS)
+
+
+# --- Phase 11: --allow-host (Killercoda's port addresses) -------------------------------------------
+
+KC = "https://abc123-8001.spca.r.killercoda.com"
+
+
+@pytest.mark.parametrize("bad", ["*", "*.killercoda.com", "", "0.0.0.0", "::", "a b", "a,b", "exa?mple.com"])
+def test_allow_host_never_accepts_patterns_or_every_host(bad: str) -> None:
+    from sre_kit.dashboards.security import allowed_host
+    with pytest.raises(ValueError):
+        allowed_host(bad)
+
+
+def test_allow_host_reduces_a_url_to_its_name() -> None:
+    from sre_kit.dashboards.security import allowed_host
+    assert allowed_host(KC + "/x") == "abc123-8001.spca.r.killercoda.com"
+
+
+def test_named_host_is_accepted_others_refused_and_the_token_stays_required(tmp_path: Path, env: None,
+                                                                          monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SRE_KIT_DASHBOARD_TOKEN", "dash-secret-123")
+    with _live(tmp_path) as rt:
+        rt.config.server.allowed_hosts = ["abc123-8001.spca.r.killercoda.com"]
+        with TestClient(build_app("detection", rt), base_url=KC) as c:
+            r = c.get("/", follow_redirects=False)
+            assert r.status_code == 303 and r.headers["location"].startswith("/login")  # still needs the token
+            assert c.get("/api/board").status_code == 401
+            page = c.get("/login")
+            csrf = re.search(r'name="csrf" value="([^"]+)"', page.text).group(1)
+            form = {"Origin": KC, "Content-Type": "application/x-www-form-urlencoded"}
+            ok = c.post("/login", content=f"token=dash-secret-123&csrf={csrf}&next=/", headers=form,
+                        follow_redirects=False)
+            assert ok.status_code == 303 and ok.headers["location"] == "/"
+            assert c.get("/api/board").status_code == 200
+        with TestClient(build_app("detection", rt), base_url="https://other-8001.spca.r.killercoda.com") as c:
+            assert c.get("/healthz").status_code == 421
+
+
+def test_cli_allow_host_needs_the_dashboard_token(tmp_path: Path, env: None) -> None:
+    r = CliRunner().invoke(cli, ["ui", "detection", "--demo", "--state-dir", str(tmp_path),
+                                 "--allow-host", "abc-8001.spca.r.killercoda.com"])
+    assert r.exit_code != 0 and "dashboard token" in r.output.replace("\n", " ")
+    r = CliRunner().invoke(cli, ["ui", "detection", "--demo", "--state-dir", str(tmp_path), "--allow-host", "*"])
+    assert r.exit_code != 0 and "wildcard" in r.output.replace("\n", " ")

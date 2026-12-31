@@ -428,6 +428,24 @@
     } catch (err) { message($("msg"), err.message); }
   });
 
+  $("hostcheck-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const out = clear($("hostcheck-out"));
+    try {
+      const r = await api("/api/hostcheck", { method: "POST", body: actorBody({ text: $("hostcheck-text").value }) });
+      out.append(el("p", { text: `Host ${r.host} at ${r.time} (${r.kernel})` }));
+      if (r.findings.length) {
+        out.append(el("p", { class: "muted", text: "Looks abnormal. This is not a diagnosis; look further with the command shown." }));
+        out.append(el("ul", { class: "results" }, r.findings.map((f) => el("li", {},
+          el("strong", { text: f.what }), ": ", el("span", { class: "untrusted", text: f.value }), ` (${f.why})`,
+          el("div", {}, "Next: ", el("code", { class: "untrusted", text: f.next_command }))))));
+      } else {
+        out.append(el("p", { text: "Nothing crossed the host check's thresholds. That is not proof the host is healthy." }));
+      }
+      if (r.unknowns.length) out.append(el("p", { class: "muted", text: `Unknown (could not be read): ${r.unknowns.join("; ")}` }));
+    } catch (err) { out.append(el("p", { class: "msg error", text: err.message })); }
+  });
+
   // --- loading ----------------------------------------------------------------
   async function load() {
     clearTimeout(timer);

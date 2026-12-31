@@ -1,4 +1,4 @@
-/* Verification dashboard. Nine tiles; each expands in place (?tile=). Every pass, fail,
+/* Verification dashboard. Ten tiles; each expands in place (?tile=). Every pass, fail,
    time, regression and drill score is computed on the server; this page lays it out and
    sends your requests (run replays, send one test alert, save a past incident, drills).
    Alert text, labels, change summaries and diagnoses are inserted with textContent only.
@@ -78,7 +78,7 @@
   // --- tiles ------------------------------------------------------------------
   const TILE_NAMES = [["replay", "Logic replay"], ["must-not-blame", "Must not blame"], ["tool-failures", "Tool failures"],
     ["live-detection", "Live detection"], ["recovery", "Recovery"], ["alert-path", "Alert path"],
-    ["past", "Past incidents"], ["drills", "Drills"], ["scorecard", "Scorecard"]];
+    ["past", "Past incidents"], ["drills", "Drills"], ["practice", "Practice targets"], ["scorecard", "Scorecard"]];
 
   function emptyTiles() {
     return TILE_NAMES.map(([key, title]) => ({ key, title, state: "unknown", state_text: "Unknown", line: "Loading…", reason: "", source: "" }));
@@ -153,11 +153,41 @@
     b.append(table(`${key} lab runs`, ["Signal", "Source", "Result", key === "live-detection" ? "Time to fire" : "Time to recover", "Last time", "Detail"], runRows(rows)));
   }
 
+  function practiceBody(b) {
+    const pr = last.practice;
+    b.append(section("How to run it (you, not this page)",
+      el("p", { text: "check is read-only and runs first; up, run and down refuse a target that doesn't fit, and touch only clusters the kit made or that you confirm are disposable. Blind runs hide the fault until Triage has answered." }),
+      el("pre", {}, el("code", { text: "sre-kit practice list\nsre-kit practice check <target>\nsre-kit practice up <target>\nsre-kit practice run <target> --blind\nsre-kit practice down <target>" }))));
+    for (const g of pr.groups) {
+      const n = g.passed + g.missed;
+      const head = g.impractical ? "impractical here" : n ? `${g.passed} passed, ${g.missed} missed` + (g.better || g.worse ? ` (${g.better} better, ${g.worse} worse than the previous run)` : "") : "not tried yet";
+      const box = section(`${g.target}: ${head}`, el("p", { class: "muted", text: `${g.where}. Planned tools: ${g.tools}` }));
+      if (g.impractical) box.append(el("p", { class: "untrusted", text: g.impractical }));
+      if (g.runs.length) {
+        box.append(table(`${g.target} practice runs`, ["When", "Version", "Fault", "Result", "Time to detect", "Triage said", "True cause", "Recovered", "Vs previous", "Why"],
+          g.runs.map((r) => el("tr", { class: r.passed ? null : "failed" },
+            el("td", { class: "mono", text: r.ts.slice(0, 16).replace("T", " ") }),
+            el("td", {}, el("span", { class: "untrusted", text: r.version })),
+            el("td", {}, el("span", { class: "untrusted", text: r.fault }), r.blind ? el("small", { class: "muted", text: " (blind)" }) : null,
+              r.with_change === null ? null : el("small", { class: "muted", text: r.with_change ? " change recorded" : " no change recorded" })),
+            el("td", {}, badge(r.passed ? "done" : "needs_attention", r.passed ? "Pass" : "Miss")),
+            el("td", { class: "mono", text: r.detected_after_s === null ? "not detected" : `${Math.round(r.detected_after_s)}s` }),
+            el("td", {}, el("span", { class: "untrusted", text: r.triage_said })),
+            el("td", {}, el("span", { class: "untrusted", text: r.true_cause })),
+            el("td", { text: r.recovered === null ? "not measured" : r.recovered ? "yes" : "no" }),
+            el("td", { text: r.vs_previous ? `${r.vs_previous}${r.previous_version && r.previous_version !== r.version ? ` (was ${r.previous_version})` : ""}` : "first run" }),
+            el("td", {}, el("span", { class: "untrusted", text: r.reasons.join("; ") }))))));
+      }
+      b.append(box);
+    }
+  }
+
   const BODIES = {
     replay: (b) => suiteBody(b, "replay"),
     "must-not-blame": (b) => suiteBody(b, "must-not-blame"),
     "tool-failures": (b) => suiteBody(b, "tool-failures"),
     "live-detection": (b) => labBody(b, "live-detection"),
+    practice: practiceBody,
     recovery: (b) => labBody(b, "recovery"),
 
     "alert-path"(b) {

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 import time
 from collections import deque
@@ -53,6 +54,35 @@ def host_name(host_header: str) -> str:
     return host.rsplit(":", 1)[0] if host.count(":") == 1 else host
 
 
+_HOSTNAME = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+
+
+def allowed_host(value: str) -> str:
+    """One exact host name (or address) a dashboard may answer to; never a wildcard.
+
+    A URL is accepted and reduced to its host name (``https://x-8000.example.com/`` ->
+    ``x-8000.example.com``). Raises ValueError for ``*``, patterns, empty values and
+    the any-address names (``0.0.0.0``, ``::``).
+    """
+    import ipaddress
+
+    raw = (value or "").strip().lower()
+    host = (urlsplit(raw).hostname or "") if "://" in raw else raw
+    if not host or any(ch in host for ch in "*?[]/ ,"):
+        raise ValueError(f"{value!r} is not one exact host name (wildcards and patterns are never accepted)")
+    try:
+        ip = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if ip.is_unspecified:
+            raise ValueError(f"{value!r} would accept every address")
+        return str(ip)
+    if not _HOSTNAME.match(host):
+        raise ValueError(f"{value!r} is not a valid host name")
+    return host
+
+
 class Guard:
     """Per-process security state for one dashboard."""
 
@@ -63,7 +93,9 @@ class Guard:
         self.tool = tool
         self.token = token
         self.max_body = max_body_bytes
-        self.allowed = set(LOOPBACK_NAMES) | {h.lower() for h in allowed_hosts}
+        #: hosts a person named (server.allowed_hosts or `ui --allow-host`): exact names only
+        self.named = {allowed_host(h) for h in allowed_hosts}
+        self.allowed = set(LOOPBACK_NAMES) | self.named
         if bind_host not in ("0.0.0.0", "::", ""):
             self.allowed.add(host_name(bind_host))
         self.cookie = f"srekit_{tool}_sid"
@@ -172,7 +204,11 @@ class SecurityMiddleware:
                 return
             if not bearer_valid:
                 origin = headers.get("origin")
-                if not origin or urlsplit(origin).netloc.lower() != headers.get("host", "").lower():
+                same = bool(origin) and urlsplit(origin or "").netloc.lower() == headers.get("host", "").lower()
+                # behind a proxy that rewrites Host (Killercoda's port addresses), the page's
+                # own named host is the Origin; it must be one a person named exactly
+                named = bool(origin) and (urlsplit(origin or "").hostname or "") in g.named
+                if not (same or named):
                     await reject(403, "Cross-site request refused (Origin does not match).")
                     return
                 if path != "/login" and not g.csrf_ok(sid, headers.get("x-csrf-token")):

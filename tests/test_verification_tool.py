@@ -21,6 +21,7 @@ from typer.testing import CliRunner
 from sre_kit import verification as vf
 from sre_kit.cli import app as cli
 from sre_kit.dashboards import APPS, build_app
+from sre_kit.dashboards import verification as vf_dash
 from sre_kit.lab import BREAKS, LabError, Result, recover, rollout_signals
 from sre_kit.models import ChangeEvent, ChangeKind
 from sre_kit.runtime import Runtime
@@ -520,13 +521,13 @@ def ui(demo_rt: Runtime) -> Iterator[Session]:
         yield Session(c)
 
 
-def test_dashboard_has_nine_tiles_labelled_by_source(ui: Session) -> None:
+def test_dashboard_has_ten_tiles_labelled_by_source(ui: Session) -> None:
     page = ui.c.get("/")
     assert ">6 Verification</h1>" in page.text
     first = ui.c.get("/api/verification").json()
     assert [t["key"] for t in first["tiles"]] == [k for k, _ in __import__(
         "sre_kit.dashboards.verification", fromlist=["TILES"]).TILES]
-    assert len(first["tiles"]) == 9
+    assert len(first["tiles"]) == 10
     for _ in range(100):
         s = ui.c.get("/api/verification").json()
         if not s["running"]:
@@ -665,3 +666,47 @@ def test_stage3_rolls_back_the_lab_to_the_recorded_revision() -> None:
                                                  "previous_revision": "3"})
     cmd, _ = rollback_command(ev)
     assert cmd and "--to-revision=3" in cmd and "sre-kit-lab" in cmd
+
+
+# --- Phase 11: practice targets -----------------------------------------------------------------------
+
+def _practice(store: IncidentStore, target: str, fault: str, passed: bool, version: str = "v1") -> None:
+    store.save_practice_run(target=target, version=version, fault=fault, blind=False, with_change=None,
+                            detected_after_s=12.0 if passed else None, triage_said="<b>said</b>",
+                            true_cause="cause", recovered=passed, passed=passed,
+                            data={"reasons": ["detection: errors fired" if passed else "did not fire"]})
+
+
+def test_practice_summary_groups_by_target_and_shows_misses_and_changes(store: IncidentStore) -> None:
+    _practice(store, "lab", "errors", True)
+    _practice(store, "lab", "errors", False, "v2")
+    _practice(store, "chaos-mesh", "pod-kill", False)
+    _practice(store, "chaos-mesh", "pod-kill", True)
+    s = vf_dash.practice_summary(store)
+    by = {g["target"]: g for g in s["groups"]}
+    assert [g["target"] for g in s["groups"]][:3] == ["lab", "otel-demo", "chaos-mesh"]
+    assert by["lab"]["passed"] == 1 and by["lab"]["missed"] == 1 and by["lab"]["worse"] == 1
+    assert by["lab"]["runs"][0]["vs_previous"] == "worse" and by["lab"]["runs"][0]["previous_version"] == "v1"
+    assert by["chaos-mesh"]["better"] == 1 and by["otel-demo"]["runs"] == []
+    assert by["itbench"]["impractical"]
+
+
+def test_practice_tile_states(tmp_path: Path) -> None:
+    with Runtime.open(state=tmp_path / "s", config_path=_cfg(tmp_path), no_llm=True) as rt:
+        with TestClient(build_app("verification", rt), base_url=BASE) as c:
+            t = next(t for t in c.get("/api/verification").json()["tiles"] if t["key"] == "practice")
+            assert t["state"] == "ready" and "No practice runs" in t["line"]
+            _practice(rt.store, "lab", "errors", True)
+            t = next(t for t in c.get("/api/verification").json()["tiles"] if t["key"] == "practice")
+            assert t["state"] == "done"
+            _practice(rt.store, "sadservers", "x", False)
+            s = c.get("/api/verification").json()
+            t = next(t for t in s["tiles"] if t["key"] == "practice")
+            assert t["state"] == "needs_attention" and "1 missed" in t["line"]
+            # stored text comes back as data, for the page to set with textContent
+            assert any(r["triage_said"] == "<b>said</b>" for g in s["practice"]["groups"] for r in g["runs"])
+
+
+def test_practice_tile_in_demo_is_not_connected(ui: Session) -> None:
+    t = next(t for t in ui.c.get("/api/verification").json()["tiles"] if t["key"] == "practice")
+    assert t["state"] == "not_connected"

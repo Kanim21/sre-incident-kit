@@ -15,7 +15,7 @@ import fnmatch
 import os
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
@@ -261,9 +261,43 @@ class SignalSettings(_Model):
 
 
 class TempoEndpoint(Endpoint):
-    """Tempo; ``trace_url`` builds a link to one trace (``${trace_id}`` is substituted)."""
+    """Tempo; ``trace_url`` builds a link to one trace (``${trace_id}`` is substituted).
+
+    ``api: jaeger`` reads Jaeger's query API v3 instead (the OpenTelemetry Demo's traces).
+    """
 
     trace_url: str | None = None
+    api: Literal["tempo", "jaeger"] = "tempo"
+
+
+class PrometheusEndpoint(Endpoint):
+    """Prometheus. ``triage_queries`` replaces Triage's own series queries by name (rps,
+    http_401_403_rps, http_502_503_rps, cpu_limit_ratio, mem_limit_ratio, canary_error_ratio,
+    baseline_error_ratio), for metrics that aren't named ``http_requests_total``."""
+
+    triage_queries: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("triage_queries")
+    @classmethod
+    def _known_series(cls, v: dict[str, str]) -> dict[str, str]:
+        from sre_kit.adapters.prometheus import DEFAULT_QUERIES
+
+        unknown = sorted(set(v) - set(DEFAULT_QUERIES))
+        if unknown:
+            raise ValueError(f"unknown Triage series {unknown}; one of {sorted(DEFAULT_QUERIES)}")
+        return v
+
+
+class LokiEndpoint(Endpoint):
+    """Loki; ``api: opensearch`` reads OpenSearch logs instead (the OpenTelemetry Demo's logs).
+
+    For OpenSearch a service's ``log_selector`` should render to its service name, which is
+    matched against ``service_field`` in ``index``.
+    """
+
+    api: Literal["loki", "opensearch"] = "loki"
+    index: str = "otel-logs-*"
+    service_field: str = "resource.service.name"
 
 
 class VerificationConfig(_Model):
@@ -483,6 +517,13 @@ class ServerConfig(_Model):
     allowed_hosts: list[str] = Field(default_factory=list)
     max_body_bytes: int = Field(default=1_048_576, ge=1024)
 
+    @field_validator("allowed_hosts")
+    @classmethod
+    def _exact_hosts(cls, v: list[str]) -> list[str]:
+        from sre_kit.dashboards.security import allowed_host
+
+        return [allowed_host(h) for h in v]
+
     def webhook_token(self) -> str | None:
         """Webhook bearer token from the environment."""
         return os.environ.get(self.webhook_token_env) or None
@@ -495,10 +536,10 @@ class ServerConfig(_Model):
 class Config(_Model):
     """The whole configuration."""
 
-    prometheus: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_PROMETHEUS_TOKEN"))
+    prometheus: PrometheusEndpoint = Field(default_factory=lambda: PrometheusEndpoint(token_env="SRE_KIT_PROMETHEUS_TOKEN"))
     argocd: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_ARGOCD_TOKEN"))
     grafana: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_GRAFANA_TOKEN"))
-    loki: Endpoint = Field(default_factory=lambda: Endpoint(token_env="SRE_KIT_LOKI_TOKEN"))
+    loki: LokiEndpoint = Field(default_factory=lambda: LokiEndpoint(token_env="SRE_KIT_LOKI_TOKEN"))
     tempo: TempoEndpoint = Field(default_factory=lambda: TempoEndpoint(token_env="SRE_KIT_TEMPO_TOKEN"))
     #: GitHub API, used only to open a draft pull request for a Git revert you confirm
     github: Endpoint = Field(default_factory=lambda: Endpoint(url="https://api.github.com",

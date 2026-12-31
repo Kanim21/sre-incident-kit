@@ -615,6 +615,9 @@ def ui(
     state: StateOpt = None,
     config: ConfigOpt = None,
     no_llm: NoLLMOpt = False,
+    allow_host: Annotated[Optional[list[str]], typer.Option(
+        "--allow-host", help="One exact host name the dashboard may answer to, such as the address Killercoda "
+                             "shows for a port (repeatable; never a wildcard). Always needs the dashboard token.")] = None,
 ) -> None:
     """Open the Incident Console at http://localhost:8000, or run one tool alone on its own port."""
     import uvicorn
@@ -625,9 +628,21 @@ def ui(
         _die(f"unknown tool {tool!r}: choose from {', '.join(BY_KEY)}, or leave it out for the console")
     if tool is not None and tool not in APPS:
         _die(f"{BY_KEY[tool].label} is not built yet. Built: {', '.join(APPS)}")
+    from sre_kit.dashboards.security import allowed_host
+
+    named: list[str] = []
+    for h in allow_host or []:
+        try:
+            named.append(allowed_host(h))
+        except ValueError as e:
+            _die(f"--allow-host: {e}")
     rt = _runtime(demo, state, config, no_llm=no_llm)
     server = rt.config.server
     token, hook = server.dashboard_token(), server.webhook_token()
+    if named and not token:
+        _die(f"--allow-host needs ${server.dashboard_token_env}: addresses like Killercoda's are not password "
+             "protected, so the dashboard token is always required with them")
+    server.allowed_hosts = [*server.allowed_hosts, *named]
     if token and hook and token == hook:
         _die(f"${server.dashboard_token_env} must differ from the webhook token")
     if not is_loopback(host) and not token:
@@ -790,13 +805,32 @@ lab_app = typer.Typer(help="The kind lab (cluster sre-kit-lab only; any other co
                       no_args_is_help=True)
 app.add_typer(lab_app, name="lab")
 LabContextOpt = Annotated[Optional[str], typer.Option(
-    "--context", help="Only kind-sre-kit-lab is accepted; the kit uses its own kubeconfig for it.")]
+    "--context", help="Only kind-sre-kit-lab is accepted (the kit uses its own kubeconfig for it), "
+                      "except with --profile killercoda.")]
 
 
-def _lab(state: Path | None, context: str | None):
-    from sre_kit.lab import Lab
+ProfileOpt = Annotated[str, typer.Option(
+    "--profile", help="kind (default: the kit's own kind cluster) or killercoda (the small lab on an existing "
+                      "disposable cluster of at most two nodes; needs --context and the typed phrase).")]
+ConfirmOpt = Annotated[Optional[str], typer.Option(
+    "--confirm", help="For --profile killercoda: the phrase 'disposable cluster' (asked for when left out).")]
 
-    return Lab(state_dir(state), context=context, say=lambda m: console.print(esc(m), highlight=False))
+
+def _lab(state: Path | None, context: str | None, profile: str = "kind", phrase: str | None = None):
+    from sre_kit.lab import DISPOSABLE_PHRASE, PROFILES, DisposableLab, Lab
+
+    say = lambda m: console.print(esc(m), highlight=False)  # noqa: E731
+    if profile not in PROFILES:
+        _die(f"unknown profile {profile!r}: choose from {', '.join(PROFILES)}")
+    if profile == "kind":
+        return Lab(state_dir(state), context=context, say=say)
+    if not context:
+        _die("--profile killercoda needs --context naming the cluster (the current context is never used)")
+    if phrase is None:
+        console.print(f"This changes the cluster behind context [bold]{esc(context)}[/]. Use it only on a "
+                      "throwaway cluster (Killercoda, iximiuz, KodeKloud).")
+        phrase = typer.prompt(f"Type '{DISPOSABLE_PHRASE}' to go on", default="", show_default=False)
+    return DisposableLab(state_dir(state), context=context, say=say, profile=profile, phrase=phrase)
 
 
 def _lab_call(fn) -> None:
@@ -811,12 +845,33 @@ def _lab_call(fn) -> None:
 
 
 @lab_app.command("up")
-def lab_up(state: StateOpt = None, context: LabContextOpt = None) -> None:
-    """Create the kind cluster sre-kit-lab, load the sample image and apply the lab overlay."""
-    from sre_kit.lab import lab_config_path, webhook_token_from_env
+def lab_up(state: StateOpt = None, context: LabContextOpt = None, profile: ProfileOpt = "kind",
+           confirm: ConfirmOpt = None) -> None:
+    """Create the kind cluster sre-kit-lab, load the sample image and apply the lab overlay.
 
-    lab = _lab(state, context)
-    _lab_call(lambda: lab.up(webhook_token=webhook_token_from_env()))
+    With --profile killercoda: install the small lab (sample, Prometheus, kube-state-metrics,
+    Alertmanager) on the existing disposable cluster named by --context instead.
+    """
+    from sre_kit.lab import (PROFILE_MEMORY_BYTES, PROFILE_SETUP_SECONDS, lab_config_path, profile_config_path,
+                             webhook_token_from_env)
+
+    lab = _lab(state, context, profile, confirm)
+    out: list = []
+    _lab_call(lambda: out.append(lab.up(webhook_token=webhook_token_from_env())))
+    if profile != "kind":
+        rep = out[0]
+        used = (f"{rep.used_bytes / 1024**2:.0f} MiB measured ({rep.used_reason})" if rep.used_bytes is not None
+                else f"memory not measured: {rep.used_reason}")
+        console.print(f"small lab is up in {rep.seconds:.0f}s (limit {PROFILE_SETUP_SECONDS}s); limits "
+                      f"{rep.limits_bytes / 1024**2:.0f} MiB, {esc(used)} (cap {PROFILE_MEMORY_BYTES // 1024**2} MiB)")
+        console.print(f"Open it with: sre-kit ui --config {profile_config_path(profile)} --host 0.0.0.0 "
+                      "--allow-host <the address Killercoda shows>   (needs $SRE_KIT_DASHBOARD_TOKEN)")
+        if not (rep.within_time and rep.within_memory):
+            console.print("[red]over budget[/]: " + "; ".join(
+                m for ok, m in ((rep.within_time, "setup took longer than five minutes"),
+                                (rep.within_memory, "measured memory is over 2 GiB")) if not ok))
+            raise typer.Exit(1)
+        return
     console.print(f"lab is up. Open it with: sre-kit ui --config {lab_config_path()}   "
                   "(or `sre-kit ui detection --config ...`). Prove it with: sre-kit lab prove")
 
@@ -825,27 +880,33 @@ def lab_up(state: StateOpt = None, context: LabContextOpt = None) -> None:
 def lab_break(
     signal: Annotated[str, typer.Argument(help="errors, latency, traffic, saturation, canary, telemetry, "
                                                "logs_traces, probes")],
-    state: StateOpt = None, context: LabContextOpt = None,
+    state: StateOpt = None, context: LabContextOpt = None, profile: ProfileOpt = "kind", confirm: ConfirmOpt = None,
 ) -> None:
     """Break one signal of the sample service. `sre-kit lab restore` (or another break) undoes it."""
-    lab = _lab(state, context)
+    lab = _lab(state, context, profile, confirm)
     out: list = []
     _lab_call(lambda: out.append(lab.break_(signal)))
     console.print(f"broke {esc(signal)}: {esc(out[0].how)}. Undo with: sre-kit lab restore")
 
 
 @lab_app.command("restore")
-def lab_restore(state: StateOpt = None, context: LabContextOpt = None) -> None:
+def lab_restore(state: StateOpt = None, context: LabContextOpt = None, profile: ProfileOpt = "kind",
+                confirm: ConfirmOpt = None) -> None:
     """Re-apply the lab overlay, undoing every break."""
-    lab = _lab(state, context)
+    lab = _lab(state, context, profile, confirm)
     _lab_call(lab.restore)
     console.print("restored the lab overlay")
 
 
 @lab_app.command("down")
-def lab_down(state: StateOpt = None, context: LabContextOpt = None) -> None:
-    """Delete the kind cluster sre-kit-lab (no other cluster is ever deleted)."""
-    lab = _lab(state, context)
+def lab_down(state: StateOpt = None, context: LabContextOpt = None, profile: ProfileOpt = "kind",
+             confirm: ConfirmOpt = None) -> None:
+    """Delete the kind cluster sre-kit-lab (no other cluster is ever deleted).
+
+    With --profile killercoda: delete only what the small lab installed (namespace sre-kit-lab
+    and kube-state-metrics' read-only RBAC); the cluster itself is left alone.
+    """
+    lab = _lab(state, context, profile, confirm)
     _lab_call(lab.down)
 
 
@@ -854,19 +915,19 @@ def lab_prove(
     signal: Annotated[Optional[list[str]], typer.Option("--signal", help="Prove only these (repeatable).")] = None,
     fire_timeout: Annotated[int, typer.Option(help="Seconds to wait for a tile to fire.")] = 900,
     recover_timeout: Annotated[int, typer.Option(help="Seconds to wait for it to recover.")] = 900,
-    state: StateOpt = None, context: LabContextOpt = None,
+    state: StateOpt = None, context: LabContextOpt = None, profile: ProfileOpt = "kind", confirm: ConfirmOpt = None,
 ) -> None:
     """Break each signal in turn, check its Detection tile fires, restore, and record the proof."""
-    from sre_kit.lab import ENVIRONMENT, engine_tiles, lab_runtime, prove
+    from sre_kit.lab import engine_tiles, lab_environment, lab_runtime, prove
 
-    lab = _lab(state, context)
+    lab = _lab(state, context, profile, confirm)
     results: list = []
 
     def go() -> None:
-        rt = lab_runtime(state)
+        rt = lab_runtime(state, profile)
         try:
             def record(group: str, detail: dict) -> None:
-                rt.store.add_proof("detection", group, environment=ENVIRONMENT, detail=detail)
+                rt.store.add_proof("detection", group, environment=lab_environment(lab), detail=detail)
             results.extend(prove(lab, engine_tiles(rt), record, signals=signal,
                                  fire_timeout=fire_timeout, recover_timeout=recover_timeout))
             _record_lab_runs(rt.store, "live-detection", results, "Detection fires on a real break",
@@ -909,23 +970,25 @@ def lab_recover(
     signal: Annotated[str, typer.Argument(help="errors, latency, saturation, canary, telemetry or logs_traces")],
     fire_timeout: Annotated[int, typer.Option(help="Seconds to wait for the tile to fire.")] = 900,
     recover_timeout: Annotated[int, typer.Option(help="Seconds to wait for it to recover after the rollback.")] = 900,
-    state: StateOpt = None, context: LabContextOpt = None,
+    state: StateOpt = None, context: LabContextOpt = None, profile: ProfileOpt = "kind", confirm: ConfirmOpt = None,
 ) -> None:
     """Break a signal with a bad rollout, run Stage 3's rollback after you confirm it, and prove recovery."""
-    from sre_kit.lab import CONTEXT, ENVIRONMENT, engine_tiles, lab_runtime, recover
+    from sre_kit.lab import CONTEXT, engine_tiles, lab_environment, lab_runtime, recover
 
-    lab = _lab(state, context)
+    lab = _lab(state, context, profile, confirm)
+    ENVIRONMENT = lab_environment(lab)  # noqa: N806
     results: list = []
 
     def confirm(commands: list[str]) -> bool:
-        console.print(f"Stage 3 proposes these commands for [bold]{CONTEXT}[/] (namespace sre-kit-lab only):")
+        console.print(f"Stage 3 proposes these commands for [bold]{esc(lab.context or CONTEXT)}[/] "
+                      "(namespace sre-kit-lab only):")
         for c in commands:
             console.print(f"  {esc(c)}", highlight=False)
         typed = typer.prompt("Type 'roll back' to run them now, anything else to stop", default="", show_default=False)
         return typed.strip().lower() == "roll back"
 
     def go() -> None:
-        rt = lab_runtime(state)
+        rt = lab_runtime(state, profile)
         try:
             def record(sig: str, detail: dict) -> None:
                 rt.store.add_proof("mitigation", "recovery", environment=ENVIRONMENT, detail={"signal": sig, **detail})
@@ -1196,6 +1259,61 @@ def response_status_page(
     finally:
         rt.close()
     console.print(f"Wrote {count} files to {esc(str(target))}. Publish the public/ folder; keep internal/ private.")
+
+
+@app.command("export")
+def export_cmd(
+    out: Annotated[Path, typer.Option("--out", help="The file to write (JSON).")],
+    incident: Annotated[Optional[list[str]], typer.Option("--incident", help="Only these incidents (repeatable).")] = None,
+    demo: DemoOpt = False, state_dir_: StateOpt = None,
+) -> None:
+    """Save incidents, postmortems and GameDay and practice results as one file (import it elsewhere)."""
+    from sre_kit import transfer
+
+    rt = _runtime(demo, state_dir_, None, no_llm=True)
+    try:
+        doc = transfer.export(rt.store, incident_ids=incident or None, demo=demo)
+    except transfer.TransferError as e:
+        _die(str(e))
+        return
+    finally:
+        rt.close()
+    out.write_text(transfer.dumps(doc))
+    n = sum(len(v) for v in doc["results"].values())
+    console.print(f"Wrote {esc(str(out))}: {len(doc['incidents'])} incidents, "
+                  f"{sum(1 for d in doc['postmortems'].values() if d['postmortems'])} postmortems, {n} results")
+
+
+@app.command("import")
+def import_cmd(
+    file: Annotated[Path, typer.Argument(help="A file from `sre-kit export`.")],
+    demo: DemoOpt = False, state_dir_: StateOpt = None,
+) -> None:
+    """Read an export file into this machine's database. Nothing already here is overwritten."""
+    from sre_kit import transfer
+
+    try:
+        if file.stat().st_size > transfer.MAX_BYTES:
+            _die(f"{file} is over {transfer.MAX_BYTES // 1024**2} MiB")
+        text = file.read_bytes()
+    except OSError as e:
+        _die(f"cannot read {file}: {e}")
+        return
+    rt = _runtime(demo, state_dir_, None, no_llm=True)
+    try:
+        rep = transfer.import_(rt.store, text, demo_store=demo)
+    except transfer.TransferError as e:
+        _die(str(e), 1)
+        return
+    finally:
+        rt.close()
+    console.print(esc(rep.text()))
+
+
+from sre_kit.practice.cli import host_check as _host_check, practice_app  # noqa: E402
+
+app.add_typer(practice_app, name="practice")
+app.command("host-check")(_host_check)
 
 
 def time_sleep_with_dots(s: float) -> None:

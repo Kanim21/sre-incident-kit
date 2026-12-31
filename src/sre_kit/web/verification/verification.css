@@ -1,9 +1,9 @@
-/* Verification: nine tiles in a 3 x 3 board, short enough to fit at 1440x900 with the menu open. */
+/* Verification: ten tiles, a 3 x 3 board plus the Scorecard across the bottom, short enough to fit at 1440x900 with the menu open. */
 body[data-tool="verification"] .board { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 @media (max-width: 1000px) { body[data-tool="verification"] .board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 640px) { body[data-tool="verification"] .board { grid-template-columns: minmax(0, 1fr); } }
 body[data-tool="verification"] .tile { min-height: 104px; }
-body[data-tool="verification"] .tile.expanded { grid-column: 1 / -1; }
+body[data-tool="verification"] .tile.expanded, body[data-tool="verification"] .board > .tile:last-child { grid-column: 1 / -1; }
 body[data-tool="verification"] .tile > .tile-head { padding: 8px 12px 10px; gap: 2px; }
 body[data-tool="verification"] .tile .line { font-weight: 600; overflow-wrap: anywhere; }
 body[data-tool="verification"] .tile .reason { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;

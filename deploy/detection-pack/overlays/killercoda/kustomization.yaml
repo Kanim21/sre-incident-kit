@@ -1,0 +1,25 @@
+# The small lab for an existing one-node 4 GB Kubernetes (`sre-kit lab up --profile killercoda`).
+# The sample service, Prometheus, kube-state-metrics and Alertmanager only: no Loki, Tempo,
+# Fluent Bit, cadvisor, node-exporter or blackbox, so those tiles show "Not connected".
+# The sample runs on the stock python image with app.py from a ConfigMap (the kit creates
+# sre-kit-sample-app from deploy/detection-pack/sample-service/app.py), so nothing is built.
+# Memory limits add up to about 1 GiB; `lab up` refuses the profile above 2 GiB.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: sre-kit-lab
+resources:
+  - namespace.yaml
+  - ../../base
+components:
+  - ../../components/sample-service
+  - ../../components/kube-state-metrics
+  - ../../components/alertmanager
+  - ../../components/alert-rules
+patches:
+  - path: nodeports.yaml
+  - path: no-traces.yaml
+  - path: alertmanager-host.yaml
+  - path: sample-image.yaml
+    target:
+      kind: Deployment
+      name: sample-(stable|canary|load)

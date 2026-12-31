@@ -1,0 +1,17 @@
+# Run the sample on the stock image (pinned like the Dockerfile) with app.py from a ConfigMap,
+# and send no traces (there is no Tempo in this profile).
+- op: replace
+  path: /spec/template/spec/containers/0/image
+  value: python:3.12.7-slim-bookworm
+- op: add
+  path: /spec/template/spec/containers/0/command
+  value: ["python", "/app/app.py"]
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value: {name: PYTHONUNBUFFERED, value: "1"}
+- op: add
+  path: /spec/template/spec/containers/0/volumeMounts
+  value: [{name: sample-app, mountPath: /app, readOnly: true}]
+- op: add
+  path: /spec/template/spec/volumes
+  value: [{name: sample-app, configMap: {name: sre-kit-sample-app}}]
