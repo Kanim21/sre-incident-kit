@@ -10,7 +10,7 @@
   from the webhook token and is never stored or logged.
 - **Size limit**: request bodies over ``server.max_body_bytes`` get 413.
 - **Headers**: a strict Content-Security-Policy with no inline scripts, nosniff, no
-  framing, no referrer, no caching.
+  framing, no referrer to other sites, no caching.
 """
 
 from __future__ import annotations
@@ -31,7 +31,7 @@ SECURITY_HEADERS = [
     (b"content-security-policy", CSP.encode()),
     (b"x-content-type-options", b"nosniff"),
     (b"x-frame-options", b"DENY"),
-    (b"referrer-policy", b"no-referrer"),
+    (b"referrer-policy", b"same-origin"),   # no-referrer makes browsers send "Origin: null" on POSTs
     (b"cache-control", b"no-store"),
     (b"permissions-policy", b"camera=(), microphone=(), geolocation=()"),
     (b"cross-origin-opener-policy", b"same-origin"),

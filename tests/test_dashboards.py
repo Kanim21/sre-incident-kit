@@ -368,3 +368,12 @@ def test_cli_allow_host_needs_the_dashboard_token(tmp_path: Path, env: None) -> 
     assert r.exit_code != 0 and "dashboard token" in r.output.replace("\n", " ")
     r = CliRunner().invoke(cli, ["ui", "detection", "--demo", "--state-dir", str(tmp_path), "--allow-host", "*"])
     assert r.exit_code != 0 and "wildcard" in r.output.replace("\n", " ")
+
+
+def test_referrer_policy_lets_browsers_send_origin() -> None:
+    """With "no-referrer", browsers send "Origin: null" on POSTs, and the Origin check then
+    refuses every login and button press. "same-origin" still sends nothing to other sites."""
+    from sre_kit.dashboards.security import SECURITY_HEADERS
+
+    policy = dict(SECURITY_HEADERS)[b"referrer-policy"]
+    assert policy == b"same-origin"
