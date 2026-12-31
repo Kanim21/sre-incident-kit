@@ -552,13 +552,24 @@ even if the run is interrupted.
 
 ### Killercoda
 
-Inside a Killercoda Kubernetes terminal:
+Open a Kubernetes playground on Killercoda and paste one line into its terminal:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Kanim21/sre-incident-kit/main/killercoda/start.sh | bash
+```
+
+It installs the kit, sets up the small lab, starts the webhook receiver and the console, and
+prints the address and the login token. Then `kit-break errors` breaks the sample service and
+`kit-restore` puts it back.
+
+By hand:
 
 ```bash
 kubectl config current-context        # the name to pass below
 sre-kit lab up --profile killercoda --context <that context>
 export SRE_KIT_DASHBOARD_TOKEN=...   # required: Killercoda's port URLs have no password
-sre-kit ui --allow-host abc123-8000.spca.r.killercoda.com
+sre-kit ui --config deploy/detection-pack/lab/sre-kit-killercoda.yaml --host 0.0.0.0 \
+  --allow-host "$(sed 's/PORT/8000/g' /etc/killercoda/host)"
 sre-kit export --out kit.json        # sessions end after an hour; import it on your Mac
 ```
 

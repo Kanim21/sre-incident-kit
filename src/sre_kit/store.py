@@ -389,7 +389,8 @@ def iso(ts: datetime | None) -> str | None:
     """UTC ISO-8601 with a Z suffix (sortable as text)."""
     if ts is None:
         return None
-    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # not strftime: Linux writes year 1 (Alertmanager's "no end time") as "1", not "0001"
+    return ts.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 def parse_ts(text: str | None) -> datetime | None:

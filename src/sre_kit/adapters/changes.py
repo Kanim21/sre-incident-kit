@@ -34,7 +34,8 @@ CREATE INDEX IF NOT EXISTS idx_change_events_ts ON change_events (ts);
 
 
 def _iso(ts: datetime) -> str:
-    return ts.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    # not strftime: Linux writes year 1 (Alertmanager's "no end time") as "1", not "0001"
+    return ts.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
 class ChangeStore:

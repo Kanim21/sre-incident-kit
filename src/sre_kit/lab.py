@@ -466,8 +466,9 @@ def webhook_token_from_env() -> str | None:
 
 #: the phrase a person types to confirm the cluster may be changed and thrown away
 DISPOSABLE_PHRASE = "disposable cluster"
-#: namespaces a fresh kubeadm cluster has; with the lab's own, nothing else may exist
-DEFAULT_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease"})
+#: namespaces a fresh practice cluster has (Killercoda and kind add local-path-storage);
+#: with the lab's own, nothing else may exist
+DEFAULT_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease", "local-path-storage"})
 MAX_NODES = 2
 #: the profile must stay under this, both in its limits and in measured use
 PROFILE_MEMORY_BYTES = 2 * 1024**3

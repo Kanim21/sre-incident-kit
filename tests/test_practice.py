@@ -97,6 +97,9 @@ def test_disposable_cluster_rules(tmp_path):
     assert check("killercoda", probe(tmp_path, ok), context="kc").fits
     three = {**ok, ("kubectl", "--context", "kc", "get", "nodes", "-o", "name"): Result(0, "node/a node/b node/c")}
     assert not check("iximiuz", probe(tmp_path, three), context="kc").fits
+    kc_ns = {**ok, ("kubectl", "--context", "kc", "get", "namespaces"):
+             Result(0, "default kube-system kube-public kube-node-lease local-path-storage")}
+    assert check("killercoda", probe(tmp_path, kc_ns), context="kc").fits  # a real Killercoda cluster
     other = {**ok, ("kubectl", "--context", "kc", "get", "namespaces"): Result(0, "default prod")}
     rep = check("kodekloud", probe(tmp_path, other), context="kc")
     assert not rep.fits and any("host check" in n for n in rep.notes)
