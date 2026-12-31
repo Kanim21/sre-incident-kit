@@ -680,3 +680,31 @@ end of this section and handled so either answer works, or left out.
 - **AIOpsLab:** the orchestrator calls and problem-id naming are as recalled from the
   README examples at the pinned commit.
 - **None of the targets has been run end to end from here.** Every test uses fake runners.
+
+## Docker packaging
+
+149. **One image for the whole kit**, from the `Dockerfile` at the repository root. It replaces
+     `deploy/response/Dockerfile`, which built the same console; the Response manifests now
+     point at the root image. The entrypoint is `sre-kit`, so the manifest's `args` start at
+     `ui`.
+150. **The token rule is unchanged inside a container.** The console listens on `0.0.0.0`
+     there, so it needs `SRE_KIT_DASHBOARD_TOKEN`, even for the demo. A container-only bypass
+     was the alternative and was rejected: the published port is outside the kit's control.
+     Compose publishes on `127.0.0.1` and stops with a message if the token isn't set.
+151. **Compose has two profiles,** `demo` and `live`, rather than one service with a mode
+     switch: a missing flag can't turn the demo into live mode. Only `live` mounts `./config`
+     (read-only) and adds `host.docker.internal`.
+152. **Secrets are passed through by name** (`VAR:` with no value), so an unset one stays unset
+     and nothing secret is written into the compose file or the image.
+153. **The working directory is `/config`**, so the existing lookup (`./sre-kit.yaml`) finds a
+     mounted config, and no config at all is still valid. `SRE_KIT_CONFIG` is no longer set in
+     the image, because it made a missing file an error.
+154. **Hardened by default:** a non-root user (10001), a read-only root filesystem, `/tmp` as
+     tmpfs, all capabilities dropped, `no-new-privileges`, and the base image pinned by
+     digest (`python:3.12.16-slim-bookworm`, Docker Hub, 2026-12-19).
+155. **Not in the image:** kubectl, helm, kind, docker, ssh and git. `lab` and `practice` stop
+     with "not installed", and an approved execution is recorded as failed with the reason.
+     Mounting the Docker socket or a kubeconfig is not offered.
+156. **Not built here:** Docker wasn't running. The install was run from exactly the files the
+     Dockerfile copies, into a fresh environment, and the start command was run from a
+     read-only directory with `/data` as the only writable path.

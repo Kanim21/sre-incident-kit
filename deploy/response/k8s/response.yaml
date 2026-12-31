@@ -48,8 +48,8 @@ spec:
       securityContext: { runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: { type: RuntimeDefault } }
       containers:
         - name: sre-kit
-          image: ghcr.io/your-org/sre-incident-kit:0.10.0   # build with deploy/response/Dockerfile; pin a tag or digest
-          args: ["sre-kit", "ui", "--host", "0.0.0.0", "--port", "8000"]
+          image: ghcr.io/your-org/sre-incident-kit:0.1.0   # build with the Dockerfile at the repository root; pin a tag or digest
+          args: ["ui", "--host", "0.0.0.0", "--port", "8000"]   # the image's entrypoint is sre-kit
           ports:
             - containerPort: 8000
           envFrom:

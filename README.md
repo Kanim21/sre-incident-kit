@@ -26,6 +26,38 @@ source .venv/bin/activate
 
 Requires Python 3.11+. Ollama is optional: `ollama pull llama3.2`.
 
+### Run in Docker
+
+One image holds the Incident Console with all seven tools (`Dockerfile`, `compose.yaml`).
+
+```bash
+export SRE_KIT_DASHBOARD_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+docker compose --profile demo up --build     # the demo on http://localhost:8000
+docker compose --profile live up --build     # your systems: put sre-kit.yaml in ./config
+```
+
+Open http://localhost:8000 and log in with the token. Inside a container the console listens
+on all addresses, so it always needs `SRE_KIT_DASHBOARD_TOKEN` and refuses to start without
+it. Compose publishes the port on 127.0.0.1 only.
+
+- **State** (incidents, postmortems, the demo's own database) is kept in the `sre-kit-state`
+  volume at `/data`.
+- **Config:** live mode reads `./config/sre-kit.yaml`. From inside the container your machine
+  is `host.docker.internal`, so Prometheus on your Mac is `http://host.docker.internal:9090`
+  and Ollama is `http://host.docker.internal:11434/v1`.
+- **Secrets** are passed through by name from your shell (the list is in `compose.yaml`) and
+  are never written into the image or the compose file.
+- **Hardened:** the container runs as user 10001 with a read-only filesystem, no Linux
+  capabilities and `no-new-privileges`; the base image is pinned by digest.
+- **Without Docker Compose:**
+  `docker build -t sre-incident-kit:0.1.0 .` then
+  `docker run --rm -p 127.0.0.1:8000:8000 -e SRE_KIT_DASHBOARD_TOKEN -v sre-kit-state:/data sre-incident-kit:0.1.0 ui --demo --host 0.0.0.0`.
+  Any other command works the same way, for example `... sre-incident-kit:0.1.0 check /scan`
+  with your files mounted read-only at `/scan`.
+- **Not in the image:** kubectl, helm, kind, docker, ssh and git. Run `lab`, `practice`,
+  `host-check --ssh` and any fix that executes from your own machine. Inside the container
+  they say what is missing and do nothing.
+
 ## 5-minute start
 
 ```bash
@@ -406,8 +438,9 @@ kit then sends one trigger per incident and forwards acknowledgments and resolve
 
 **Paging needs an always-on server.** A laptop that sleeps misses pages. Run the kit on a
 small server or in a cluster, and **not in the cluster it watches**: if that cluster is down,
-so is the pager. `deploy/response/` has a container image (`Dockerfile`) and Kubernetes
-manifests that pass `sre-kit check`. They run one replica with `Recreate`, because the state
+so is the pager. Build the image from the `Dockerfile` at the repository root
+([Run in Docker](#run-in-docker)); `deploy/response/` has Kubernetes manifests that pass
+`sre-kit check`. They run one replica with `Recreate`, because the state
 is one SQLite file; the two warnings this causes are excepted in the manifest with the
 reason. Secrets come from a Secret (`secret.example.yaml` lists them), config from a
 ConfigMap.
@@ -596,6 +629,8 @@ tasks tried, and the tasks skipped with the reason.
 - **The LLM only explains.** With no model running, the deterministic summary is used. Live
   adapters (Prometheus, Loki, Tempo, Jaeger, OpenSearch, Argo CD, GitHub, Slack, Teams,
   PagerDuty) are tested against mocks only.
+- **The Docker image hasn't been built here** (Docker wasn't running). Its install and start
+  steps were checked outside Docker, and the files are checked by tests.
 - **One flaky failure** was seen once, under load, in Phase 10. It hasn't been reproduced
   since.
 

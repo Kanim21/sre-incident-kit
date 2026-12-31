@@ -1,0 +1,23 @@
+# Only pyproject.toml, README.md, src/, fixtures/ and deploy/detection-pack/ are copied.
+# Everything else stays out of the build context, above all local state and config.
+.git
+.venv
+.sre-kit
+postmortems
+dist
+**/__pycache__
+**/*.pyc
+.pytest_cache
+.ruff_cache
+*.db
+*.db-*
+*.sqlite
+.env
+.env.*
+sre-kit.yaml
+*.pem
+*.key
+kubeconfig*
+tests
+killercoda
+config

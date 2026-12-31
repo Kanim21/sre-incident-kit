@@ -1,0 +1,56 @@
+# SRE Incident Kit in Docker. The port is published on 127.0.0.1 only.
+#
+#   export SRE_KIT_DASHBOARD_TOKEN=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+#   docker compose --profile demo up --build    # demo: its own database, never executes
+#   docker compose --profile live up --build    # your systems: put sre-kit.yaml in ./config
+#
+# Open http://localhost:8000 and log in with the dashboard token. Tokens are passed
+# through from your shell by name only; nothing secret is written in this file.
+x-sre-kit: &sre-kit
+  build: .
+  image: sre-incident-kit:0.1.0
+  ports:
+    - "127.0.0.1:8000:8000"
+  volumes:
+    - sre-kit-state:/data
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+
+services:
+  demo:
+    <<: *sre-kit
+    profiles: [demo]
+    command: ["ui", "--demo", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      SRE_KIT_DASHBOARD_TOKEN: ${SRE_KIT_DASHBOARD_TOKEN:?set SRE_KIT_DASHBOARD_TOKEN first (see the top of compose.yaml)}
+
+  live:
+    <<: *sre-kit
+    profiles: [live]
+    command: ["ui", "--host", "0.0.0.0", "--port", "8000"]
+    volumes:
+      - sre-kit-state:/data
+      - ./config:/config:ro          # ./config/sre-kit.yaml; in it, reach your machine as host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      SRE_KIT_DASHBOARD_TOKEN: ${SRE_KIT_DASHBOARD_TOKEN:?set SRE_KIT_DASHBOARD_TOKEN first (see the top of compose.yaml)}
+      # Passed through only when set in your shell:
+      SRE_KIT_WEBHOOK_TOKEN:
+      SRE_KIT_LLM_API_KEY:
+      SRE_KIT_SLACK_BOT_TOKEN:
+      SRE_KIT_SLACK_APP_TOKEN:
+      SRE_KIT_PAGERDUTY_ROUTING_KEY:
+      SRE_KIT_TWILIO_AUTH_TOKEN:
+      SRE_KIT_SMTP_PASSWORD:
+      SRE_KIT_TEAMS_WEBHOOK_URL:
+      SRE_KIT_HEARTBEAT_URL:
+      SRE_KIT_LLM_BASE_URL:            # e.g. http://host.docker.internal:11434/v1
+
+volumes:
+  sre-kit-state:
