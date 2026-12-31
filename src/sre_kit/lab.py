@@ -466,9 +466,19 @@ def webhook_token_from_env() -> str | None:
 
 #: the phrase a person types to confirm the cluster may be changed and thrown away
 DISPOSABLE_PHRASE = "disposable cluster"
-#: namespaces a fresh practice cluster has (Killercoda and kind add local-path-storage);
-#: with the lab's own, nothing else may exist
-DEFAULT_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease", "local-path-storage"})
+#: namespaces a fresh practice cluster has (Killercoda and kind add local-path-storage;
+#: the Cilium network plugin adds cilium-secrets); with the lab's own, nothing else may exist
+DEFAULT_NAMESPACES = frozenset({"default", "kube-system", "kube-public", "kube-node-lease", "local-path-storage",
+                                "cilium-secrets"})
+#: present on a real Killercoda Kubernetes playground (seen 2026-12-31): Cilium's namespace and
+#: one the playground image adds. Allowed only with --profile killercoda inside Killercoda.
+KILLERCODA_HOST_FILE = "/etc/killercoda/host"
+KILLERCODA_NAMESPACES = frozenset({"cilium-secrets", "ckatbs"})
+
+
+def allowed_extra_namespaces(profile: str, *, inside_killercoda: bool) -> frozenset[str]:
+    """Namespaces beyond the defaults a disposable cluster may have for this profile."""
+    return KILLERCODA_NAMESPACES if profile == "killercoda" and inside_killercoda else frozenset()
 MAX_NODES = 2
 #: the profile must stay under this, both in its limits and in measured use
 PROFILE_MEMORY_BYTES = 2 * 1024**3
@@ -528,7 +538,8 @@ class DisposableLab(Lab):
 
     * the typed phrase is exactly ``disposable cluster``;
     * the cluster has one or two nodes;
-    * it has no namespaces beyond the defaults and ``sre-kit-lab``.
+    * it has no namespaces beyond the defaults and ``sre-kit-lab`` (inside Killercoda, also
+      the playground's own ``cilium-secrets`` and ``ckatbs``).
 
     Otherwise it stops before changing anything. It never uses the current context: kubectl
     always gets ``--context``. It installs into namespace sre-kit-lab only (plus the
@@ -537,6 +548,8 @@ class DisposableLab(Lab):
 
     profile: str = "killercoda"
     phrase: str | None = None
+    #: the file only a Killercoda terminal has; its playground namespaces are allowed only there
+    killercoda_host_file: str = KILLERCODA_HOST_FILE
 
     @property
     def overlay(self) -> Path:
@@ -571,7 +584,8 @@ class DisposableLab(Lab):
                              f"{MAX_NODES}")
         names = self.kubectl("get", "namespaces", "-o", "jsonpath={.items[*].metadata.name}", quiet=True,
                              namespaced=False).stdout.split()
-        extra = sorted(set(names) - DEFAULT_NAMESPACES - {NAMESPACE})
+        allowed = allowed_extra_namespaces(self.profile, inside_killercoda=Path(self.killercoda_host_file).is_file())
+        extra = sorted(set(names) - DEFAULT_NAMESPACES - allowed - {NAMESPACE})
         if extra:
             raise LabRefused(f"refusing {self.context!r}: it has namespaces beyond the defaults and {NAMESPACE}: "
                              f"{', '.join(extra)}")

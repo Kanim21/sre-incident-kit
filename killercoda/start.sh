@@ -14,7 +14,7 @@ CTX="$(kubectl config current-context)"
 
 echo "1/4 Installing the kit..."
 command -v uv >/dev/null || { curl -LsSf https://astral.sh/uv/install.sh | sh >/dev/null 2>&1; export PATH="$HOME/.local/bin:$PATH"; }
-[ -d "$DIR" ] || git clone -q --depth 1 "$REPO" "$DIR"
+if [ -d "$DIR/.git" ]; then git -C "$DIR" pull -q --ff-only; else git clone -q --depth 1 "$REPO" "$DIR"; fi
 cd "$DIR"
 [ -d .venv ] || uv venv -q --python 3.12 .venv
 uv pip install -q --python .venv/bin/python -e .

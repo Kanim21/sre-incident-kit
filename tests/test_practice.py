@@ -98,7 +98,7 @@ def test_disposable_cluster_rules(tmp_path):
     three = {**ok, ("kubectl", "--context", "kc", "get", "nodes", "-o", "name"): Result(0, "node/a node/b node/c")}
     assert not check("iximiuz", probe(tmp_path, three), context="kc").fits
     kc_ns = {**ok, ("kubectl", "--context", "kc", "get", "namespaces"):
-             Result(0, "default kube-system kube-public kube-node-lease local-path-storage")}
+             Result(0, "default kube-system kube-public kube-node-lease local-path-storage cilium-secrets")}
     assert check("killercoda", probe(tmp_path, kc_ns), context="kc").fits  # a real Killercoda cluster
     other = {**ok, ("kubectl", "--context", "kc", "get", "namespaces"): Result(0, "default prod")}
     rep = check("kodekloud", probe(tmp_path, other), context="kc")
@@ -523,3 +523,33 @@ def test_practice_runs_are_append_only_and_keep_misses(tmp_path):
 
 
 _ = timedelta
+
+
+KC_PLAYGROUND_NS = "default kube-system kube-public kube-node-lease local-path-storage cilium-secrets ckatbs"
+
+
+def test_guard_allows_killercodas_own_namespaces_only_inside_killercoda(tmp_path):
+    host = tmp_path / "killercoda-host"
+    host.write_text("https://abc-PORT.spca.r.killercoda.com\n")
+    inside = dict(context="kubernetes-admin@kubernetes", phrase="disposable cluster", killercoda_host_file=str(host))
+    assert dl(tmp_path, KcRunner(namespaces=KC_PLAYGROUND_NS), **inside).guard() == "kubernetes-admin@kubernetes"
+    # the same namespaces on a machine that isn't Killercoda: refused
+    outside = {**inside, "killercoda_host_file": str(tmp_path / "missing")}
+    with pytest.raises(LabRefused, match="cilium-secrets, ckatbs"):
+        dl(tmp_path, KcRunner(namespaces=KC_PLAYGROUND_NS), **outside).guard()
+    # any other namespace is still refused inside Killercoda, and named alone
+    with pytest.raises(LabRefused, match=r"namespaces beyond the defaults and sre-kit-lab: prod$"):
+        dl(tmp_path, KcRunner(namespaces=KC_PLAYGROUND_NS + " prod"), **inside).guard()
+
+
+def test_check_allows_killercodas_own_namespaces_only_inside_killercoda(tmp_path):
+    ok = {("kubectl", "--context", "kc", "get", "nodes", "-o", "name"): Result(0, "node/a"),
+          ("kubectl", "--context", "kc", "get", "namespaces", "-o", "jsonpath={.items[*].metadata.name}"):
+              Result(0, KC_PLAYGROUND_NS),
+          ("kubectl", "--context", "kc", "get", "nodes", "-o", "jsonpath={.items[*].status.allocatable.memory}"):
+              Result(0, "4Gi")}
+    assert check("killercoda", probe(tmp_path, ok, files=("/etc/killercoda/host",)), context="kc").fits
+    outside = check("killercoda", probe(tmp_path, ok), context="kc")
+    ns_row = next(r for r in outside.rows if r.what == "Namespaces")
+    assert not outside.fits and "cilium-secrets, ckatbs extra" in ns_row.have
+    assert not check("kodekloud", probe(tmp_path, ok, files=("/etc/killercoda/host",)), context="kc").fits

@@ -20,7 +20,7 @@ from typing import Any
 
 import yaml
 
-from sre_kit.lab import (CLUSTER, DEFAULT_NAMESPACES, MAX_NODES, NAMESPACE, PROFILE_MEMORY_BYTES, Result, Runner,
+from sre_kit.lab import (CLUSTER, DEFAULT_NAMESPACES, KILLERCODA_HOST_FILE, allowed_extra_namespaces, MAX_NODES, NAMESPACE, PROFILE_MEMORY_BYTES, Result, Runner,
                          manifest_memory_limits, parse_quantity, subprocess_runner)
 from sre_kit.paths import pack_dir
 from sre_kit.practice.targets import GIB, KIND_NODE_ALLOWANCE, TARGETS, Target
@@ -263,7 +263,7 @@ def _disposable(t: Target, rep: CheckReport, probe: Probe, *, context: str | Non
     rep.rows += software_rows(probe, t.software)
     rep.profile = "killercoda"
     if not context:
-        inside = probe.exists("/etc/killercoda/host")
+        inside = probe.exists(KILLERCODA_HOST_FILE)
         rep.rows.append(Row("Cluster", f"{MAX_NODES} nodes at most, default namespaces only", "not checked", None,
                             ("inside Killercoda: " if inside else "")
                             + "run this inside the browser terminal with --context <its context> "
@@ -281,7 +281,8 @@ def _disposable(t: Target, rep: CheckReport, probe: Probe, *, context: str | Non
                         ("" if 0 < len(nodes) <= MAX_NODES else f"{len(nodes)} nodes: the small lab refuses more than {MAX_NODES}")))
     r = probe.run(*base, "get", "namespaces", "-o", "jsonpath={.items[*].metadata.name}")
     names = r.stdout.split() if r.returncode == 0 else None
-    extra = sorted(set(names or []) - DEFAULT_NAMESPACES - {NAMESPACE})
+    allowed = allowed_extra_namespaces(t.name, inside_killercoda=probe.exists(KILLERCODA_HOST_FILE))
+    extra = sorted(set(names or []) - DEFAULT_NAMESPACES - allowed - {NAMESPACE})
     rep.rows.append(Row("Namespaces", "defaults and sre-kit-lab only", "unknown" if names is None else
                         (", ".join(extra) + " extra" if extra else "defaults only"),
                         None if names is None else not extra,

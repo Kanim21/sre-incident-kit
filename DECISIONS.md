@@ -708,3 +708,15 @@ end of this section and handled so either answer works, or left out.
 156. **Not built here:** Docker wasn't running. The install was run from exactly the files the
      Dockerfile copies, into a fresh environment, and the start command was run from a
      read-only directory with `/data` as the only writable path.
+
+## Killercoda playground namespaces
+
+157. **A real Killercoda Kubernetes playground has two more namespaces**, `cilium-secrets`
+     (Cilium, its network plugin) and `ckatbs`, and the small lab refused it. These two names
+     are now allowed, but only with `--profile killercoda` and only when
+     `/etc/killercoda/host` exists, so the same cluster shape elsewhere is still refused.
+     Any other extra namespace is still refused. What `ckatbs` holds couldn't be confirmed
+     from Killercoda's documentation; the lab installs into `sre-kit-lab` only and never
+     touches it.
+158. **`killercoda/start.sh` updates an existing checkout** (`git pull --ff-only`) instead of
+     skipping the clone, so running it again picks up fixes.
