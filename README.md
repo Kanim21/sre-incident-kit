@@ -26,6 +26,25 @@ source .venv/bin/activate
 
 Requires Python 3.11+. Ollama is optional: `ollama pull llama3.2`.
 
+## 5-minute start
+
+```bash
+uv venv && uv pip install -e .        # 1 minute
+.venv/bin/sre-kit ui --demo           # the Incident Console at http://localhost:8000
+```
+
+1. **Detection** (tool 1): press "Trigger a demo incident". The `checkout` service pages.
+2. **Triage** (tool 2) has already run. It ranks the secret rotation first, with the evidence.
+3. **Mitigation** (tool 3): preview the rollback and approve it. Demo mode only simulates it,
+   then watches the symptom recover. The incident stays open until you resolve it in Detection.
+4. **Learning** (tool 4): generate the postmortem draft, edit it, and save it.
+5. **Prevention** (tool 5) shows what a scan of the sample manifests catches.
+6. **Verification** (tool 6) replays failures through the kit's own code.
+7. **Response** shows who is on call, the acknowledgment and the escalation.
+
+Demo mode uses its own database, shows a DEMO banner on every page, and can never execute
+anything. To run one tool alone: `sre-kit ui triage --demo` (ports 8001-8007).
+
 ## Demo: all six stages
 
 ```bash
@@ -62,7 +81,7 @@ Incident windows: the alert's `startsAt` is T0. The incident window runs from T0
 `--context-minutes` (15-30, default 20). The baseline is the 15 minutes before that.
 Candidate changes must fall in `[T0-120m, T0]`.
 
-## Live mode
+## Connecting your systems
 
 ```bash
 # metrics: Prometheus or Thanos Query
@@ -243,11 +262,11 @@ Copy only:
   `services.<name>.git_repo` and `$SRE_KIT_GITHUB_TOKEN`.
 
 Execution:
-- Execution is off by default. See "Enabling execution safely" below.
+- Execution is off by default. See [Enabling execution safely](#enabling-execution-safely) below.
 - Demo mode only simulates: nothing runs, and the draft PR goes to an in-process fake.
 - The kit never closes an incident.
 
-Enabling execution safely:
+#### Enabling execution safely
 
 ```yaml
 execution:
@@ -554,6 +573,31 @@ sre-kit practice run aiopslab --aiopslab-dir ~/AIOpsLab --kit-config my.yaml --p
 `up` creates the kind cluster `sre-kit-aiopslab` with its own kubeconfig. AIOpsLab must be
 at the pinned commit (576c3f0). Scores are AIOpsLab's own, reported with the version, the
 tasks tried, and the tasks skipped with the reason.
+
+## Known limits
+
+- **Nothing here has been run against a real cluster.** The kind lab (`sre-kit lab up`,
+  `break`, `prove`, `recover`), the Verification alert path and every practice target were
+  tested only with fake runners and fake HTTP servers.
+- **Practice targets:**
+  - ITBench is impractical: its output format is undocumented, it needs an LLM-judge
+    credential, and its minimum is 16 GB of memory and 8 CPUs.
+  - iximiuz's built-in Kubernetes playgrounds have three nodes, so the small lab refuses them.
+  - AIOpsLab scores have never been obtained here.
+  - The facts the documentation didn't settle are listed in
+    [DECISIONS.md](DECISIONS.md#phase-11-practice-targets).
+- **The Killercoda scenarios** were checked locally (shell syntax, YAML, file references),
+  not run on Killercoda.
+- **Unvalidated parts:**
+  - Fluent Bit's config hasn't been validated by Fluent Bit itself.
+  - No Terraform scanner is installed here, so only the built-in Terraform checks ran.
+  - `promtool` checks rule syntax and runs the unit tests, but it doesn't type-check PromQL
+    against real metrics.
+- **The LLM only explains.** With no model running, the deterministic summary is used. Live
+  adapters (Prometheus, Loki, Tempo, Jaeger, OpenSearch, Argo CD, GitHub, Slack, Teams,
+  PagerDuty) are tested against mocks only.
+- **One flaky failure** was seen once, under load, in Phase 10. It hasn't been reproduced
+  since.
 
 ## Tests
 

@@ -24,7 +24,7 @@ body[data-tool="verification"] .layout .status > * { flex: 0 1 auto; min-width: 
 .lform > button, .lform .row > button { align-self: flex-start; width: auto; }
 .results { list-style: none; padding: 0; margin: 6px 0; }
 .results li { margin: 4px 0; overflow-wrap: anywhere; }
-.body td { overflow-wrap: anywhere; vertical-align: top; }
+.body td { overflow-wrap: break-word; vertical-align: top; }  /* whole words; .table-wrap scrolls */
 .body td.mono { font-size: 0.85rem; }
 tr.regression td:first-child { border-left: 3px solid var(--warning); }
 tr.failed td:first-child { border-left: 3px solid var(--firing); }
